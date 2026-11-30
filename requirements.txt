@@ -1,0 +1,11 @@
+pandas
+numpy
+scipy
+scikit-learn
+httpx
+trafilatura
+rank-bm25
+sentence-transformers
+torch
+ollama
+tqdm

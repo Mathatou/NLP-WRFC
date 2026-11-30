@@ -1,4 +1,29 @@
 # NLP-WRFC
 Web-Retrieval Fact-Checking of Health Claims --- What would be the best ranking system of health claims fact-checking to enable a maximum level of prevention ?
 
-imakaiova.fit.vut.cz
+## Pipeline (`main.py`, package `wrfc/`)
+
+| Stage | Command | What it does |
+|---|---|---|
+| sample | `python main.py sample` | 25 health claims per label (true/false/mixture/unproven) from the cleaned train split, filtered on health subjects → `SampledDataset/HealthSample.tsv` |
+| pools | `python main.py pools` | gemma3 writes 3 search queries per claim → Serper (PUBHEALTH fact-checkers excluded in the query *and* post-filtered) → top-10 pages fetched + extracted → 150-word passages. PUBHEALTH `main_text` is chunked too (explicit verdict sentences removed). **Uses Serper credits (~3/claim).** |
+| run | `python main.py run` | every ranker × pool through one fixed verifier, + no-evidence control, + multihop |
+| evaluate | `python main.py evaluate` | `results/metrics.csv`, `results/summary.md`, `results/confusion/` |
+| errors | `python main.py errors [--condition bm25@web]` | 30 mismatches stratified by gold label, with LLM-suggested category (retrieval / verifier / stale) to confirm by hand |
+
+`python main.py all` chains everything; `--limit N` runs on N claims per label (smoke test).
+Everything is cached under `cache/` (search results, pages, LLM calls), so re-running never re-spends credits.
+
+### Conditions
+* **Rankers** (`wrfc/rankers.py`): `baseline` (API snippets of the top-k pages, no reranking; lead paragraphs on the PUBHEALTH pool), `random` (random passages — verifier baseline), `bm25`, `bm25_qe` (BM25 + LLM query rewriting: claim expanded with the generated queries), `dense` (bge-small bi-encoder), `cross` (MiniLM-L6 MS-MARCO cross-encoder).
+* **Pools**: `combined` (PUBHEALTH paragraphs + web), `web` only, `pubhealth` only → the ablation.
+* **Controls**: `no_evidence`, `random@<pool>`.
+* **Multihop** (`wrfc/multihop.py`): hop 1 ranks PUBHEALTH paragraphs only; the LLM judges whether they suffice to verify/dispute the claim; if not, it writes follow-up queries → web search → re-rank PUBHEALTH + new web passages. Uses the best ranker on `combined` (or `--multihop-method`).
+* **Verifier** (`wrfc/verifier.py`): gemma3:4b via Ollama, temperature 0, output constrained by JSON schema to `{"label": "true|false|mixture|unproven"}`. Change with `WRFC_VERIFIER=<ollama model>`; point at a remote GPU (e.g. Kaggle) with `OLLAMA_HOST`.
+
+### Metrics
+Verifiability rate (accuracy) with bootstrap 95% CI, macro-F1, per-label recall, predicted-label distribution, exact McNemar p-values vs. `no_evidence` and vs. `random` on the same pool, and `expl_sim` (max cosine between the gold journalist explanation and the top-k evidence) as a gold-free retrieval-quality proxy.
+
+### Known limitations
+* PUBHEALTH `main_text` is the fact-check article itself: explicit ratings are scrubbed but its reasoning remains, so the `pubhealth`/`combined` pools are partially leaky by construction.
+* ~1/3 of pages refuse automated fetching (HTTP 403, e.g. cdc.gov); those pages contribute their search snippet as a single passage.

@@ -1,0 +1,87 @@
+"""Run every (ranking method x evidence pool) condition through the fixed verifier."""
+import json
+
+from tqdm import tqdm
+
+from .config import RESULTS_DIR, TOP_K
+from .multihop import run_multihop
+from .pools import load_pool, pool_passages
+from .rankers import RANKERS
+from .verifier import verify
+
+RUN_DIR = RESULTS_DIR / "runs"
+POOLS = ["combined", "web", "pubhealth"]
+METHODS = ["random", "baseline", "bm25", "bm25_qe", "dense", "cross"]
+NEURAL_AND_LEXICAL = ["bm25", "bm25_qe", "dense", "cross"]
+
+
+def default_conditions() -> list[tuple[str, str | None]]:
+    conds = [("none", None)]
+    for pool in POOLS:
+        for m in METHODS:
+            if m == "baseline" and pool == "combined":
+                continue  # API snippets are web-only: identical to baseline@web
+            conds.append((m, pool))
+    return conds
+
+
+def cond_name(method: str, pool: str | None) -> str:
+    return "no_evidence" if method == "none" else f"{method}@{pool}"
+
+
+def _slim(p: dict) -> dict:
+    return {k: p.get(k) for k in ("pid", "source", "domain", "url", "date", "score", "text")}
+
+
+def run_condition(df, method: str, pool_name: str | None, k: int = TOP_K) -> list[dict]:
+    name = cond_name(method, pool_name)
+    records = []
+    for _, row in tqdm(df.iterrows(), total=len(df), desc=name, leave=False):
+        if method == "none":
+            evidence = []
+        else:
+            pool = load_pool(row["claim_id"])
+            passages = pool_passages(pool, pool_name)
+            evidence = RANKERS[method](row["claim"], passages, k, claim_id=row["claim_id"],
+                                       queries=pool["queries"], snippets=pool["snippets"],
+                                       pool_name=pool_name) if passages else []
+        records.append({"condition": name, "method": method, "pool": pool_name,
+                        "claim_id": row["claim_id"], "gold": row["label"],
+                        "pred": verify(row["claim"], evidence),
+                        "evidence": [_slim(p) for p in evidence]})
+    save_run(name, records)
+    return records
+
+
+def run_multihop_condition(df, method: str, k: int = TOP_K) -> list[dict]:
+    name = f"multihop:{method}"
+    records = []
+    for _, row in tqdm(df.iterrows(), total=len(df), desc=name, leave=False):
+        rec = run_multihop(row, load_pool(row["claim_id"]), method, k)
+        rec.update(condition=name, method=method, pool="multihop", gold=row["label"],
+                   evidence=[_slim(p) for p in rec["evidence"]])
+        records.append(rec)
+    save_run(name, records)
+    return records
+
+
+def save_run(name: str, records: list[dict]):
+    RUN_DIR.mkdir(parents=True, exist_ok=True)
+    path = RUN_DIR / f"{name.replace(':', '__').replace('@', '__')}.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in records) + "\n")
+
+
+def load_runs() -> list[dict]:
+    recs = []
+    for path in sorted(RUN_DIR.glob("*.jsonl")):
+        recs += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    return recs
+
+
+def best_method(records: list[dict], pool: str = "combined") -> str:
+    acc = {}
+    for m in NEURAL_AND_LEXICAL:
+        rs = [r for r in records if r["method"] == m and r["pool"] == pool]
+        if rs:
+            acc[m] = sum(r["pred"] == r["gold"] for r in rs) / len(rs)
+    return max(acc, key=acc.get) if acc else "cross"

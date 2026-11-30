@@ -1,0 +1,109 @@
+"""Export a stratified sample of mismatches with heuristic category suggestions for manual review.
+
+Categories: retrieval failure / verifier failure / stale-outdated evidence.
+Each mismatch gets a *suggested* category from an LLM triage (claim + date + gold explanation +
+dated evidence), plus two objective signals to help the manual pass:
+  - expl_sim                   : max cosine(gold explanation, top-k evidence); low = retrieval miss
+  - evidence_years_after_claim : median offset of dated web evidence vs. the claim's date
+The final decision goes in `manual_category`.
+"""
+import json
+
+import numpy as np
+import pandas as pd
+
+from .config import RESULTS_DIR, SEED
+from .data import load_sample
+from .evaluate import explanation_similarity
+from .experiments import load_runs
+from .llm import chat_json
+from .verifier import format_evidence
+
+CATEGORIES = ["retrieval", "verifier", "stale"]
+TRIAGE_SCHEMA = {
+    "type": "object",
+    "properties": {"category": {"type": "string", "enum": CATEGORIES}, "reason": {"type": "string"}},
+    "required": ["category", "reason"],
+}
+
+
+def triage(claim, claim_date, gold, pred, explanation, evidence) -> dict:
+    prompt = (
+        f"A fact-checking system judged the claim below as \"{pred}\" but the correct label is "
+        f"\"{gold}\".\n\nClaim (published {claim_date}): \"{claim}\"\n"
+        f"Expert explanation of the correct label: {explanation}\n\n"
+        f"Evidence the system used:\n{format_evidence(evidence)}\n\n"
+        "Classify the main cause of the error:\n"
+        "- retrieval: the evidence does not contain the information needed to reach the correct label.\n"
+        "- verifier: the evidence does contain what is needed, but it was misjudged.\n"
+        "- stale: the evidence is about a different time period than the claim (e.g. newer findings "
+        "or events that change the answer, or outdated information).\n"
+        'Answer only with JSON: {"category": "...", "reason": "<one sentence>"}'
+    )
+    return chat_json(prompt, TRIAGE_SCHEMA, namespace="triage")
+
+
+def _years_gap(claim_date, evidence) -> float | None:
+    cd = pd.to_datetime(claim_date, errors="coerce")
+    if pd.isna(cd):
+        return None
+    gaps = []
+    for p in evidence:
+        if p.get("source") == "pubhealth" or not p.get("date"):
+            continue
+        d = pd.to_datetime(p["date"], errors="coerce", utc=True)
+        if not pd.isna(d):
+            gaps.append((d.tz_localize(None) - cd).days / 365.25)
+    return float(np.median(gaps)) if gaps else None
+
+
+def export_errors(condition: str, n: int = 30) -> pd.DataFrame:
+    runs = pd.DataFrame(load_runs())
+    g = runs[runs["condition"] == condition].copy()
+    if g.empty:
+        raise SystemExit(f"Unknown condition {condition!r}. Available: {sorted(runs.condition.unique())}")
+    g["expl_sim"] = explanation_similarity(g.reset_index(drop=True)).to_numpy()
+    low = g["expl_sim"].quantile(1 / 3)
+    noev = runs[runs["condition"] == "no_evidence"].set_index("claim_id")["pred"]
+    sample = load_sample().set_index("claim_id")
+
+    wrong = g[g["pred"] != g["gold"]]
+    per_label = max(1, n // max(1, wrong["gold"].nunique()))
+    picked = pd.concat([d.sample(min(len(d), per_label), random_state=SEED)
+                        for _, d in wrong.groupby("gold")]) if len(wrong) else wrong
+
+    rows = []
+    for _, r in picked.iterrows():
+        s = sample.loc[r["claim_id"]]
+        gap = _years_gap(s["date_published"], r["evidence"])
+        tri = triage(s["claim"], s["date_published"], r["gold"], r["pred"], s["explanation"],
+                     r["evidence"])
+        rows.append({
+            "claim_id": r["claim_id"], "claim": s["claim"], "claim_date": s["date_published"],
+            "gold": r["gold"], "pred": r["pred"], "pred_no_evidence": noev.get(r["claim_id"]),
+            "expl_sim": round(r["expl_sim"], 3), "evidence_years_after_claim": None if gap is None else round(gap, 1),
+            "low_expl_sim": bool(r["expl_sim"] < low),
+            "suggested_category": tri.get("category"), "suggested_reason": tri.get("reason"),
+            "manual_category": "",
+            "gold_explanation": s["explanation"],
+            "evidence": json.dumps([{k: p.get(k) for k in ("source", "domain", "date", "text")}
+                                    for p in r["evidence"]], ensure_ascii=False),
+        })
+    out = pd.DataFrame(rows)
+    stem = condition.replace(":", "__").replace("@", "__")
+    out.to_csv(RESULTS_DIR / f"error_analysis_{stem}.csv", index=False)
+
+    md = [f"# Error analysis: {condition}", "",
+          f"{len(out)} mismatches sampled (stratified by gold label). "
+          "`suggested` is a heuristic; confirm each one and fill `manual_category` in the CSV.", ""]
+    for _, r in out.iterrows():
+        md += [f"## {r.claim_id}: {r.claim}",
+               f"- gold **{r.gold}**, predicted **{r.pred}** (no-evidence: {r.pred_no_evidence})",
+               f"- claim date {r.claim_date}; evidence median offset {r.evidence_years_after_claim} y; "
+               f"expl_sim {r.expl_sim}; suggested: **{r.suggested_category}** ({r.suggested_reason})",
+               f"- gold explanation: {r.gold_explanation}", "", "Evidence:"]
+        for i, p in enumerate(json.loads(r.evidence), 1):
+            md.append(f"{i}. ({p['source']} / {p['domain']} / {p['date']}) {p['text'][:500]}")
+        md.append("")
+    (RESULTS_DIR / f"error_analysis_{stem}.md").write_text("\n".join(md))
+    return out
