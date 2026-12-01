@@ -18,9 +18,15 @@ def _get_client() -> Client:
 
 
 def chat_json(prompt: str, schema: dict, system: str | None = None,
-              model: str = VERIFIER_MODEL, namespace: str = "llm") -> dict:
-    """Return the parsed JSON object produced by the model (cached on disk)."""
-    key_src = json.dumps([model, system, prompt, schema, LLM_OPTIONS], sort_keys=True)
+              model: str = VERIFIER_MODEL, namespace: str = "llm",
+              extra_options: dict | None = None) -> dict:
+    """Return the parsed JSON object produced by the model (cached on disk).
+
+    `extra_options` is merged into LLM_OPTIONS for this call only; it enters the cache key only when
+    given, so existing caches (e.g. the search queries) stay valid."""
+    options = {**LLM_OPTIONS, **(extra_options or {})}
+    key_parts = [model, system, prompt, schema, LLM_OPTIONS] + ([extra_options] if extra_options else [])
+    key_src = json.dumps(key_parts, sort_keys=True)
     key = hashlib.sha256(key_src.encode()).hexdigest()
     path = CACHE_DIR / namespace / f"{key}.json"
     if path.exists():
@@ -31,7 +37,7 @@ def chat_json(prompt: str, schema: dict, system: str | None = None,
     for attempt in range(4):  # the local llama runner occasionally crashes under memory pressure
         try:
             resp = _get_client().chat(model=model, messages=messages, format=schema,
-                                      options=LLM_OPTIONS)
+                                      options=options)
             break
         except Exception:
             if attempt == 3:

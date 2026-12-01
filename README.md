@@ -19,7 +19,7 @@ Everything is cached under `cache/` (search results, pages, LLM calls), so re-ru
 * **Pools**: `combined` (PUBHEALTH paragraphs + web), `web` only, `pubhealth` only → the ablation.
 * **Controls**: `no_evidence`, `random@<pool>`.
 * **Multihop** (`wrfc/multihop.py`): hop 1 ranks PUBHEALTH paragraphs only; the LLM judges whether they suffice to verify/dispute the claim; if not, it writes follow-up queries → web search → re-rank PUBHEALTH + new web passages. Uses the best ranker on `combined` (or `--multihop-method`).
-* **Verifier** (`wrfc/verifier.py`): gemma3:4b via Ollama, temperature 0, output constrained by JSON schema to `{"label": "true|false|mixture|unproven"}`. Change with `WRFC_VERIFIER=<ollama model>`; point at a remote GPU (e.g. Kaggle) with `OLLAMA_HOST`.
+* **Verifier** (`wrfc/verifier.py`): gemma3:4b via Ollama, temperature 0, output constrained by JSON schema to `{"rationale": "<≤2 sentences>", "label": "true|false|mixture|unproven"}` (rationale written first, label forced to the 4 classes). v1 (label only) results are kept in `results_v1_label_only/`: it never predicted `unproven` when given evidence and over-used `mixture`. Change with `WRFC_VERIFIER=<ollama model>`; point at a remote GPU (e.g. Kaggle) with `OLLAMA_HOST`.
 
 ### Metrics
 Verifiability rate (accuracy) with bootstrap 95% CI, macro-F1, per-label recall, predicted-label distribution, exact McNemar p-values vs. `no_evidence` and vs. `random` on the same pool, and `expl_sim` (max cosine between the gold journalist explanation and the top-k evidence) as a gold-free retrieval-quality proxy.

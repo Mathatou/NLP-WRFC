@@ -7,7 +7,7 @@ from .config import RESULTS_DIR, TOP_K
 from .multihop import run_multihop
 from .pools import load_pool, pool_passages
 from .rankers import RANKERS
-from .verifier import verify
+from .verifier import verify_detail
 
 RUN_DIR = RESULTS_DIR / "runs"
 POOLS = ["combined", "web", "pubhealth"]
@@ -45,9 +45,10 @@ def run_condition(df, method: str, pool_name: str | None, k: int = TOP_K) -> lis
             evidence = RANKERS[method](row["claim"], passages, k, claim_id=row["claim_id"],
                                        queries=pool["queries"], snippets=pool["snippets"],
                                        pool_name=pool_name) if passages else []
+        v = verify_detail(row["claim"], evidence)
         records.append({"condition": name, "method": method, "pool": pool_name,
                         "claim_id": row["claim_id"], "gold": row["label"],
-                        "pred": verify(row["claim"], evidence),
+                        "pred": v["label"], "rationale": v["rationale"],
                         "evidence": [_slim(p) for p in evidence]})
     save_run(name, records)
     return records

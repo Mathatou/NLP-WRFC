@@ -81,6 +81,7 @@ def export_errors(condition: str, n: int = 30) -> pd.DataFrame:
         rows.append({
             "claim_id": r["claim_id"], "claim": s["claim"], "claim_date": s["date_published"],
             "gold": r["gold"], "pred": r["pred"], "pred_no_evidence": noev.get(r["claim_id"]),
+            "verifier_rationale": r.get("rationale"),
             "expl_sim": round(r["expl_sim"], 3), "evidence_years_after_claim": None if gap is None else round(gap, 1),
             "low_expl_sim": bool(r["expl_sim"] < low),
             "suggested_category": tri.get("category"), "suggested_reason": tri.get("reason"),
@@ -101,6 +102,7 @@ def export_errors(condition: str, n: int = 30) -> pd.DataFrame:
                f"- gold **{r.gold}**, predicted **{r.pred}** (no-evidence: {r.pred_no_evidence})",
                f"- claim date {r.claim_date}; evidence median offset {r.evidence_years_after_claim} y; "
                f"expl_sim {r.expl_sim}; suggested: **{r.suggested_category}** ({r.suggested_reason})",
+               f"- verifier rationale: {r.verifier_rationale}",
                f"- gold explanation: {r.gold_explanation}", "", "Evidence:"]
         for i, p in enumerate(json.loads(r.evidence), 1):
             md.append(f"{i}. ({p['source']} / {p['domain']} / {p['date']}) {p['text'][:500]}")

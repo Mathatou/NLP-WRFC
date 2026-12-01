@@ -12,7 +12,7 @@ from .config import CACHE_DIR, TOP_K
 from .llm import chat_json
 from .pools import web_passages
 from .rankers import RANKERS
-from .verifier import format_evidence, verify
+from .verifier import format_evidence, verify_detail
 
 SUFFICIENCY_SCHEMA = {
     "type": "object",
@@ -60,5 +60,6 @@ def run_multihop(row, pool: dict, method: str, k: int = TOP_K) -> dict:
         if hop2:
             evidence = ranker(row["claim"], pool["pubhealth"] + hop2, k, pool_name="combined", **ctx)
     record["evidence"] = evidence
-    record["pred"] = verify(row["claim"], evidence)
+    v = verify_detail(row["claim"], evidence)
+    record.update(pred=v["label"], rationale=v["rationale"])
     return record
