@@ -9,6 +9,7 @@ Web-Retrieval Fact-Checking of Health Claims --- What would be the best ranking 
 | pools | `python main.py pools` | gemma3 writes 3 search queries per claim → Serper (PUBHEALTH fact-checkers excluded in the query *and* post-filtered) → top-10 pages fetched + extracted → 150-word passages. PUBHEALTH `main_text` is chunked too (explicit verdict sentences removed). **Uses Serper credits (~3/claim).** |
 | run | `python main.py run` | every ranker × pool through one fixed verifier, + no-evidence control, + multihop |
 | evaluate | `python main.py evaluate` | `results/metrics.csv`, `results/summary.md`, `results/confusion/` |
+| figure | `python main.py figure` | accuracy + 95% CI per pool × method for every verifier found (`results/`, `results_gemma3_12b/`) → `figures/verifier_comparison.png` / `.pdf` |
 | errors | `python main.py errors [--condition bm25@web]` | 30 mismatches stratified by gold label, with LLM-suggested category (retrieval / verifier / stale) to confirm by hand |
 
 `python main.py all` chains everything; `--limit N` runs on N claims per label (smoke test).
@@ -27,3 +28,9 @@ Verifiability rate (accuracy) with bootstrap 95% CI, macro-F1, per-label recall,
 ### Known limitations
 * PUBHEALTH `main_text` is the fact-check article itself: explicit ratings are scrubbed but its reasoning remains, so the `pubhealth`/`combined` pools are partially leaky by construction.
 * ~1/3 of pages refuse automated fetching (HTTP 403, e.g. cdc.gov); those pages contribute their search snippet as a single passage.
+
+### Comparing verifiers
+`WRFC_VERIFIER=gemma3:12b python main.py run` writes to `results_gemma3_12b/` (gemma3:4b keeps `results/`).
+`--conditions no_evidence,bm25@combined,bm25@web` runs a subset (add `multihop` to include it);
+`--skip-multihop` avoids new Serper searches (a new verifier writes new follow-up queries).
+Everything else (search results, pages, pools) is reused from `cache/`.

@@ -6,7 +6,6 @@ ROOT = Path(__file__).resolve().parent.parent
 CLEANED_DATASET_PATH = ROOT / "SampledDataset" / "CleanedTrainDataset.tsv"
 SAMPLE_PATH = ROOT / "SampledDataset" / "HealthSample.tsv"
 CACHE_DIR = ROOT / "cache"          # API / LLM / page caches (re-runs are free)
-RESULTS_DIR = ROOT / "results"
 
 LABELS = ["true", "false", "mixture", "unproven"]
 SAMPLE_PER_LABEL = 25
@@ -40,6 +39,12 @@ TOP_K = 5
 
 # --- Models -----------------------------------------------------------------
 VERIFIER_MODEL = os.environ.get("WRFC_VERIFIER", "gemma3:4b")
+# One results folder per verifier model, so comparing verifiers never overwrites a run.
+# gemma3:4b keeps the original "results/" folder; override with WRFC_RESULTS_DIR.
+RESULTS_DIR = ROOT / os.environ.get(
+    "WRFC_RESULTS_DIR",
+    "results" if VERIFIER_MODEL == "gemma3:4b"
+    else "results_" + VERIFIER_MODEL.replace(":", "_").replace("/", "_"))
 LLM_OPTIONS = {"temperature": 0, "seed": 0, "num_ctx": 4096}
 DENSE_MODEL = "BAAI/bge-small-en-v1.5"
 DENSE_QUERY_PREFIX = "Represent this sentence for searching relevant passages: "

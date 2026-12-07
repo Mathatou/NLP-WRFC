@@ -6,9 +6,7 @@ Hop 2: if not, the LLM writes follow-up queries targeting the missing evidence; 
        the web (fact-checkers excluded), chunked, merged with the hop-1 pool and re-ranked.
 The final label always comes from the same fixed verifier.
 """
-import json
-
-from .config import CACHE_DIR, TOP_K
+from .config import TOP_K
 from .llm import chat_json
 from .pools import web_passages
 from .rankers import RANKERS
@@ -49,13 +47,9 @@ def run_multihop(row, pool: dict, method: str, k: int = TOP_K) -> dict:
     if not record["sufficient_hop1"]:
         queries = [q for q in suff.get("queries", []) if isinstance(q, str) and q.strip()][:3] \
                   or pool["queries"]
-        cache = CACHE_DIR / "hop2" / f"{row['claim_id']}.json"
-        if cache.exists():
-            hop2 = json.loads(cache.read_text())
-        else:
-            hop2, _ = web_passages(queries, tag="hop2")
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_text(json.dumps(hop2))
+        # Searches and pages are cached per query / URL, so identical queries cost nothing,
+        # while a different verifier's new queries really are searched.
+        hop2, _ = web_passages(queries, tag="hop2")
         record.update(hop2_queries=queries, n_hop2_passages=len(hop2))
         if hop2:
             evidence = ranker(row["claim"], pool["pubhealth"] + hop2, k, pool_name="combined", **ctx)

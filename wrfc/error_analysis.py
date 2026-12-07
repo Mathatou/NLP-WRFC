@@ -109,3 +109,65 @@ def export_errors(condition: str, n: int = 30) -> pd.DataFrame:
         md.append("")
     (RESULTS_DIR / f"error_analysis_{stem}.md").write_text("\n".join(md))
     return out
+
+
+def _md_table(df: pd.DataFrame) -> list[str]:
+    cols = [df.index.name or ""] + [str(c) for c in df.columns]
+    lines = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
+    for idx, row in df.iterrows():
+        lines.append("| " + " | ".join([str(idx)] + [str(v) for v in row.tolist()]) + " |")
+    return lines + [""]
+
+
+def summarize_manual(results_dir=None) -> str:
+    """Summarise the hand-filled `manual_category` columns of every error_analysis_*.csv."""
+    rdir = results_dir or RESULTS_DIR
+    frames = []
+    for f in sorted(rdir.glob("error_analysis_*.csv")):
+        e = pd.read_csv(f, dtype={"claim_id": str})
+        e["condition"] = f.stem.removeprefix("error_analysis_").replace("__", "@", 1)
+        frames.append(e)
+    if not frames:
+        raise SystemExit(f"No error_analysis_*.csv in {rdir}")
+    e = pd.concat(frames, ignore_index=True)
+    e["manual"] = e["manual_category"].fillna("").astype(str).str.strip().str.lower()
+    missing = (e["manual"] == "").sum()
+    e = e[e["manual"] != ""]
+    e["noev_correct"] = e["pred_no_evidence"] == e["gold"]
+
+    md = [f"# Manual error analysis ({rdir.name})", "",
+          f"{len(e)} mismatches labelled by hand" + (f", {missing} left blank" if missing else "")
+          + ". Categories: retrieval (needed fact absent from top-k), verifier (fact present, "
+          "misjudged), stale (evidence from a period that changes the answer)"
+          + (", label (gold label questionable)" if "label" in set(e["manual"]) else "") + ".", ""]
+
+    counts = pd.crosstab(e["condition"], e["manual"])
+    pct = (counts.div(counts.sum(axis=1), axis=0) * 100).round(0).astype(int)
+    md += ["## Categories per condition", ""]
+    md += _md_table(counts.astype(str) + " (" + pct.astype(str) + "%)")
+
+    for cond, g in e.groupby("condition"):
+        md += [f"## {cond}: category by gold label", ""]
+        md += _md_table(pd.crosstab(g["gold"], g["manual"], margins=True, margins_name="total"))
+
+    sig = e.groupby(["condition", "manual"]).agg(
+        n=("claim_id", "size"), mean_expl_sim=("expl_sim", "mean"),
+        share_low_expl_sim=("low_expl_sim", "mean"),
+        share_correct_without_evidence=("noev_correct", "mean"),
+        median_evidence_years_after_claim=("evidence_years_after_claim", "median")).round(2)
+    sig.index = [f"{c} / {m}" for c, m in sig.index]
+    sig.index.name = "condition / category"
+    md += ["## Objective signals per category", "",
+           "share_correct_without_evidence = the no-evidence run got this claim right, i.e. "
+           "the retrieved evidence made the verifier worse.", ""]
+    md += _md_table(sig)
+
+    agree = e.groupby("condition").apply(
+        lambda g: (g["manual"] == g["suggested_category"]).mean(), include_groups=False).round(2)
+    sugg = e.groupby("condition")["suggested_category"].agg(lambda s: s.value_counts().to_dict())
+    md += ["## Agreement with the LLM triage suggestion", ""]
+    md += _md_table(pd.DataFrame({"agreement": agree, "LLM suggestions": sugg}))
+
+    out = rdir / "error_analysis_summary.md"
+    out.write_text("\n".join(md))
+    return out

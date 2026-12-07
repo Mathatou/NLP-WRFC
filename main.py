@@ -43,8 +43,17 @@ def cmd_run(args):
     from wrfc.experiments import (best_method, default_conditions, load_runs, run_condition,
                                   run_multihop_condition)
     df = _subset(load_sample(), args.limit)
-    for method, pool in tqdm(default_conditions(), desc="conditions"):
+    conds = default_conditions()
+    if args.conditions:  # e.g. "no_evidence,bm25@combined,bm25@web"
+        wanted = [c.strip() for c in args.conditions.split(",") if c.strip()]
+        conds = [("none", None) if c == "no_evidence" else tuple(c.split("@")) for c in wanted
+                 if not c.startswith("multihop")]
+        args.skip_multihop = not any(c.startswith("multihop") for c in wanted)
+    print(f"verifier: {config.VERIFIER_MODEL}  ->  {config.RESULTS_DIR}")
+    for method, pool in tqdm(conds, desc="conditions"):
         run_condition(df, method, pool, k=args.k)
+    if args.skip_multihop:
+        return
     mh = args.multihop_method or best_method(load_runs())
     print(f"multihop with ranker: {mh}")
     run_multihop_condition(df, mh, k=args.k)
@@ -65,6 +74,30 @@ def cmd_errors(args):
     print(f"-> {config.RESULTS_DIR}/error_analysis_*.csv / .md  (condition {cond})")
 
 
+def cmd_errors_summary(args):
+    from wrfc.error_analysis import summarize_manual
+    out = summarize_manual()
+    print(out.read_text())
+
+
+def cmd_figure(args):
+    from wrfc.figures import comparison_figure, default_runs
+    from wrfc.figures import error_figure, per_label_figure
+    figs = config.ROOT / "figures"
+    outs = [comparison_figure(default_runs(), figs / "verifier_comparison.png")]
+    versions = [("gemma3:4b v1 (label only)", config.ROOT / "results_v1_label_only", "#00b894"),
+                ("gemma3:4b v2 (rationale first)", config.ROOT / "results", "#f47230"),
+                ("gemma3:12b (v2 prompt)", config.ROOT / "results_gemma3_12b", "#257de0")]
+    versions = [v for v in versions if (v[1] / "metrics.csv").exists()]
+    if versions:
+        outs.append(per_label_figure(versions, figs / "per_label_accuracy.png"))
+    err_dir = config.ROOT / "results_gemma3_12b"
+    if (err_dir / "error_analysis_bm25__web.csv").exists():
+        outs.append(error_figure(err_dir, figs / "error_categories.png"))
+    for out in outs:
+        print(f"-> {out} (+ .pdf)")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -75,8 +108,14 @@ def main():
         p.add_argument("--refresh", action="store_true", help="rebuild pools even if cached")
         p.add_argument("--k", type=int, default=config.TOP_K)
         p.add_argument("--multihop-method", choices=["bm25", "bm25_qe", "dense", "cross"])
+        p.add_argument("--conditions", help="comma-separated subset, e.g. "
+                       "no_evidence,bm25@combined,bm25@web,multihop (default: all)")
+        p.add_argument("--skip-multihop", action="store_true",
+                       help="multihop may need new Serper searches with a new verifier")
         p.add_argument("--condition"); p.add_argument("--n", type=int, default=30)
     sub.add_parser("evaluate")
+    sub.add_parser("figure")
+    sub.add_parser("errors-summary", help="summarise hand-filled manual_category columns")
     e = sub.add_parser("errors"); e.add_argument("--condition"); e.add_argument("--n", type=int, default=30)
     args = ap.parse_args()
 
@@ -86,7 +125,8 @@ def main():
             f(args)
     else:
         {"sample": cmd_sample, "pools": cmd_pools, "run": cmd_run,
-         "evaluate": cmd_evaluate, "errors": cmd_errors}[args.cmd](args)
+         "evaluate": cmd_evaluate, "errors": cmd_errors,
+         "figure": cmd_figure, "errors-summary": cmd_errors_summary}[args.cmd](args)
 
 
 if __name__ == "__main__":
