@@ -1,0 +1,6 @@
+,pred_true,pred_false,pred_mixture,pred_unproven,pred_invalid
+gold_true,12,2,11,0,0
+gold_false,1,12,10,2,0
+gold_mixture,5,1,18,1,0
+gold_unproven,1,7,13,4,0
+gold_invalid,0,0,0,0,0
