@@ -222,5 +222,5 @@ __marimo__/
 /SampledDataset
 APIKEY.txt
 /cache
-/results
-/results_v1_label_only
+/
+gemma3_12b_results/cache/
