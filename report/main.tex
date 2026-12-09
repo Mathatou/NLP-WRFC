@@ -1,0 +1,649 @@
+% This must be in the first 5 lines to tell arXiv to use pdfLaTeX, which is strongly recommended.
+\ifdefined\pdftexversion\pdfoutput=1\fi % pdfTeX only; XeTeX (tectonic) must not see it
+% In particular, the hyperref package requires pdfLaTeX in order to break URLs across lines.
+
+\documentclass[11pt]{article}
+
+% Remove the "review" option to generate the final version.
+\usepackage[]{zpja}
+
+% Standard package includes
+\usepackage{times}
+\usepackage{latexsym}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% CUSTOM PACKAGES
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\usepackage{amsfonts}
+\usepackage{graphicx}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% TABLES, FIGURES, CHARTS...
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric,calc,positioning,arrows.meta}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{multirow}
+\usepackage{tabularx}
+\usepackage{booktabs}
+\usepackage[normalem]{ulem}
+\useunder{\uline}{\ul}{}
+\usepackage{float}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% MACROS
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\newcommand{\todo}[1]{{\color{red}\textbf{[[TODO: #1]]}}}
+\newcommand{\lbl}[1]{\textit{#1}}          % a PUBHEALTH label
+\newcommand{\pool}[1]{\textsc{#1}}         % an evidence pool
+\newcommand{\pv}[1]{$p = #1$}              % a p-value
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% OTHERS
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\urlstyle{same}
+\usepackage{enumitem}
+\usepackage{mathtools}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% TITLE SETUP
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\title{Does Web Evidence Help an LLM Fact-Check Health Claims?\\
+Retrieval and Ranking for PUBHEALTH Verification}
+
+\author{
+    Mathias Aubry \\
+    \texttt{xaubrym00@stud.fit.vut.cz} \\
+    \And
+    Hadrien Chenal \\
+    \texttt{xchenal00@stud.fit.vut.cz} \\
+    \And
+    Lucia Makaiova (supervisor)\\
+ }
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+A system that checks health claims against retrieved evidence is only as good as that evidence.
+We study how the evidence source and the passage-ranking method affect claim verification.
+For 100 health claims from PUBHEALTH (25 per label), we search the live web with LLM-written queries, excluding fact-checking sites, cut the pages into passages, select five passages with one of six methods (search snippets, random, BM25, BM25 with query expansion, a dense bi-encoder and a cross-encoder) and give them to a fixed LLM verifier (Gemma~3, 4B and 12B).
+Evidence raises accuracy from 39\% to 60\%, but only when fact-checker text is in the pool; web evidence alone is no better than no evidence.
+To isolate ranking, we add two controlled pools: the fact-check article padded with paragraphs from other articles, and a single gold paragraph mixed with web and negative passages.
+On these pools every ranker beats random selection by 19--28 points, BM25 finds the gold paragraph most often in the mixed pool and is 500 to 900 times faster than the neural rankers, and the larger verifier gains 14--17 points from the same passages.
+Where the evidence comes from and which model reads it matter more than how the passages are ranked.
+\end{abstract}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Introduction}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+Health advice online ranges from evidence-based guidance to confident nonsense, with no visible signal to tell them apart.
+Large language models (LLMs) used as personal medical advisers make the problem sharper: in one case reported by NBC News, a man was hospitalised with hallucinations after ChatGPT suggested replacing dietary salt with sodium bromide.
+A tool that checks a health claim against retrieved evidence is only as good as that evidence: a verifier given irrelevant or low-quality passages reaches the wrong verdict even if its reasoning is sound.
+
+Automated fact-checking is usually framed as retrieving evidence and then classifying the claim against it \citep{thorne2018fever}.
+PUBHEALTH \citep{kotonya2020explainable} provides public-health claims with veracity labels, journalists' explanations and the fact-check articles, but the evidence used in most work on it is the fact-check article itself.
+In a deployed tool, evidence has to come from somewhere else, typically a web search.
+
+This project isolates the retrieval and ranking stage and asks: \textbf{how much does the choice of ranking method affect how well a health claim can be verified from evidence retrieved from the live web?}
+Following the project consultation, we also ask whether the fact-checkers' own text helps, whether web results add anything to it, and whether a two-stage (multihop) search helps.
+Our proposal hypothesised that BM25, being purely lexical, would underperform the semantic rankers; the results reject this hypothesis.
+
+Our contributions are:
+\begin{itemize}[noitemsep,topsep=2pt]
+    \item a cached, reproducible pipeline that runs every ranking method on the same candidate pool, so methods differ only in which passages they select;
+    \item a comparison of six selection methods on three evidence pools with two verifiers, with paired significance tests;
+    \item two controlled pools that separate the effect of ranking from the effect of the evidence source;
+    \item a latency comparison of the rankers and a manual analysis of 51 verifier errors.
+\end{itemize}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Task Definition}
+\label{sec:task}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+Let $c$ be a health claim with gold label $y \in \mathcal{Y} = \{\lbl{true}, \lbl{false}, \lbl{mixture}, \lbl{unproven}\}$.
+The labels follow PUBHEALTH's definitions: \lbl{mixture} means partly true and partly false, and \lbl{unproven} means that the available science cannot confirm or refute the claim, not that the claim is false.
+
+For each claim we build an \emph{evidence pool} $\mathcal{P}(c) = \{p_1, \ldots, p_n\}$ of text passages.
+A \emph{selection method} $s$ returns $k$ passages from the pool,
+\begin{equation}
+    \mathcal{E} = s\big(c, \mathcal{P}(c), k\big) \subseteq \mathcal{P}(c), \qquad |\mathcal{E}| = k,
+\end{equation}
+and a fixed \emph{verifier} $V$ predicts a label from the claim and the selected passages, $\hat{y} = V(c, \mathcal{E})$.
+We use $k = 5$ throughout.
+For a sample of $N$ claims, the quantity of interest is the \emph{verifiability rate} of a pool and a method,
+\begin{equation}
+    \operatorname{acc}(s, \mathcal{P}) = \frac{1}{N}\sum_{i=1}^{N} \mathbb{1}\Big[V\big(c_i, s(c_i, \mathcal{P}(c_i), k)\big) = y_i\Big],
+\end{equation}
+that is, the share of claims whose predicted label matches the gold label.
+The verifier is the same in every condition, so differences in $\operatorname{acc}$ come only from the pool and the selection method.
+
+\paragraph{Example.}
+For the claim ``A 9-year-old girl was paralyzed as a result of receiving a flu shot'' (gold label \lbl{unproven}), the pool contains passages from news pages about the case and from the fact-check article.
+A good selection method returns the passage stating that no causal link has been established; the verifier must then answer \lbl{unproven} rather than \lbl{mixture} or \lbl{false}.
+
+\paragraph{Gold paragraph.}
+To measure retrieval directly, we define for each claim a gold paragraph $g(c)$: among the passages $\mathcal{A}(c)$ cut from the claim's fact-check article, the one closest to the journalist's explanation $x(c)$,
+\begin{equation}
+    g(c) = \operatorname*{arg\,max}_{p \in \mathcal{A}(c)} \cos\big(\mathbf{f}(p), \mathbf{f}(x(c))\big),
+\end{equation}
+where $\mathbf{f}$ is the dense encoder of Section~\ref{sec:method}.
+\emph{Gold recall} is the share of claims with $g(c) \in \mathcal{E}$, on pools that contain $g(c)$.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Method}
+\label{sec:method}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+The pipeline (Figure~\ref{fig:pipeline}) turns each claim into candidate pools once, then runs every selection method on the same pools.
+Every external call (search, page download, LLM) is cached on disk, so re-runs give identical results at no cost.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    node distance=0.22cm,
+    box/.style={draw=black!70, rounded corners=2pt, fill=white, text width=0.84\columnwidth,
+                align=left, inner sep=3.5pt, font=\small},
+    hi/.style={box, fill=blue!8},
+    arr/.style={-{Stealth[length=4pt]}, thick, black!70}]
+  \node[box] (q) {\textbf{1. Query}: the LLM writes 3 search queries for the claim};
+  \node[box, below=of q] (s) {\textbf{2. Search}: Serper.dev, fact-checking sites excluded; top 10 unique pages};
+  \node[box, below=of s] (c) {\textbf{3. Fetch and chunk}: main text $\to$ 150-word passages};
+  \node[box, below=of c] (p) {\textbf{4. Pool}: web, fact-check article, both, or a controlled pool};
+  \node[box, below=of p] (r) {\textbf{5. Select}: snippets, random, BM25, BM25 + query exp., dense, cross-encoder};
+  \node[hi, below=of r] (v) {\textbf{6. Verify}: claim + top 5 $\to$ Gemma 3 $\to$ \{rationale, label\}};
+  \foreach \x/\y in {q/s, s/c, c/p, p/r, r/v} \draw[arr] (\x) -- (\y);
+\end{tikzpicture}
+\caption{The pipeline. Steps 1--4 run once per claim; steps 5 and 6 run for every condition. The multihop variant repeats steps 1--3 when the article passages are judged insufficient.}
+\label{fig:pipeline}
+\end{figure}
+
+\paragraph{Query generation and search.}
+The LLM (gemma3:4b) writes three short web-search queries for each claim.
+Each query is sent to the Serper.dev Google search API\footnote{\url{https://serper.dev}} (10 results per query) with the PUBHEALTH fact-checking sites excluded through \texttt{-site:} operators; results are filtered again against a wider list of fact-checkers.
+Without this exclusion, the top result would often be the fact-check itself.
+
+\paragraph{Passages.}
+The ten highest-ranked unique pages are downloaded and their main text is extracted with trafilatura \citep{barbaresi2021trafilatura}.
+Texts are cut into windows of 150 words with a stride of 120 (at most 40 per page; windows under 30 words are dropped).
+A page that refuses download contributes its search snippet as a single passage.
+The fact-check article is cut the same way, after removing sentences that state the verdict (``we rate this claim\ldots'').
+
+\paragraph{Evidence pools.}
+For each claim, \pool{web} holds the web passages, \pool{pubhealth} the article passages $\mathcal{A}(c)$, and \pool{combined} their union.
+Two \emph{controlled} pools separate ranking from the evidence source.
+Let $\mathcal{N}(c)$ be a seeded random sequence of negative passages: up to three random chunks from each other PUBHEALTH health article.
+\begin{itemize}[noitemsep,topsep=2pt]
+    \item \pool{pubhealth+distractors}: $\mathcal{A}(c)$ plus the first $\max(0, |\pool{web}| - |\mathcal{A}(c)|)$ negatives, so the pool has the size of the claim's web pool and the article passages are hidden among about 100 others.
+    \item \pool{gold+negatives}: $\{g(c)\} \cup \pool{web}(c)$ plus $|\mathcal{A}(c)| - 1$ negatives, the same size as \pool{combined} but with exactly one article passage, the one that carries the verdict's reasoning.
+\end{itemize}
+Passages in both pools are shuffled with a fixed seed per claim.
+
+\paragraph{Selection methods.}
+All methods score passages against the claim text and return the top $k$:
+\begin{itemize}[noitemsep,topsep=2pt]
+    \item \textbf{Baseline} (no ranking): the search API's own snippets for its top five pages (\pool{web}), or the first five article passages (\pool{pubhealth}).
+    \item \textbf{Random} (control): $k$ passages drawn uniformly with a fixed seed per claim.
+    \item \textbf{BM25} \citep{robertson2009bm25}: Okapi BM25 ($k_1 = 1.5$, $b = 0.75$) over lower-cased word tokens without stop words.
+    \item \textbf{BM25 + query expansion}: BM25 with the claim concatenated with its three LLM-written queries.
+    \item \textbf{Dense bi-encoder}: cosine similarity between bge-small-en-v1.5 embeddings \citep{xiao2023cpack}, with the model's retrieval instruction prepended to the claim.
+    \item \textbf{Cross-encoder}: every (claim, passage) pair scored by ms-marco-MiniLM-L-6-v2 \citep{wang2020minilm,bajaj2016msmarco,nogueira2019passage}, over the whole pool.
+\end{itemize}
+Both neural models are used through Sentence-Transformers \citep{reimers2019sentence}, without fine-tuning.
+
+\paragraph{Verifier.}
+The verifier is Gemma~3 \citep{gemma2025gemma3} served by Ollama\footnote{\url{https://ollama.com}} at temperature 0.
+It receives the claim, the $k$ passages (each truncated to 180 words and tagged with its source domain and date), the four label definitions and an explicit rule for \lbl{unproven} (Appendix~\ref{app:prompt}).
+Its output is constrained by a JSON schema to \texttt{\{"rationale": ..., "label": ...\}}: at most two sentences of reasoning, then exactly one of the four labels.
+Writing the rationale first gives a small model room to reason and leaves a trace for the error analysis.
+
+\paragraph{Multihop variant.}
+Stage 1 ranks the article passages with BM25 and asks the LLM whether they suffice to verify or dispute the claim.
+If not, the LLM writes up to three follow-up queries targeting the missing information; the new web results are chunked, merged with the article passages and re-ranked with BM25 before verification.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Experimental Setup}
+\label{sec:setup}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\paragraph{Data.}
+We use the PUBHEALTH training split.
+It mixes health claims with general news, so we keep claims whose subjects match health terms (health, medical, disease, vaccine, nutrition, drug, COVID-19, mental health and similar) and whose article has at least 80 words: 5{,}528 claims.
+From these we draw 100 claims, 25 per label, with seed 42.
+The labels are heavily skewed in the data (Table~\ref{tab:labels}); our balanced sample sets chance at 25\% and gives \lbl{unproven} claims about 17 times their natural share.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lrrrr}
+\toprule
+ & \lbl{true} & \lbl{false} & \lbl{mixture} & \lbl{unproven} \\
+\midrule
+Train split   & 5{,}078 & 3{,}001 & 1{,}434 & 291 \\
+Health subset & 3{,}644 & 1{,}252 & 549 & 83 \\
+Our sample    & 25 & 25 & 25 & 25 \\
+\bottomrule
+\end{tabular}
+\caption{PUBHEALTH label counts. In the health subset, 66\% of claims are \lbl{true} and 1.5\% \lbl{unproven}.}
+\label{tab:labels}
+\end{table}
+
+Three properties of the data shape the results.
+Fact-checkers pick suspicious claims, so almost every claim reads like a rumour, including true ones (``A jewelry company is making jewelry out of unwanted human embryos'' is \lbl{true}).
+Labels follow PUBHEALTH's definitions, not plausibility.
+And some labels are noisy: at least 6 of the 25 \lbl{true} items are news headlines rather than claims, and 12 of the 100 claims come from healthnewsreview.org, whose label rates the quality of a press release rather than whether the finding is true.
+
+\paragraph{Pools.}
+Table~\ref{tab:pools} gives the pool sizes.
+Article and web passages have almost the same mean length (141 and 142 words), since both are cut into windows of at most 150 words.
+The exception is the 464 web pages that refused download: each contributes only its search snippet, 33 words on average.
+Negative passages average 136 words.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lrrr}
+\toprule
+Pool & Mean & Median & Min--max \\
+\midrule
+\pool{pubhealth}             & 6.6   & 6     & 1--17 \\
+\pool{web}                   & 102.1 & 101.5 & 14--235 \\
+\pool{combined}              & 108.7 & 108   & 20--240 \\
+\pool{pubhealth+distractors} & 102.1 & 101.5 & 14--235 \\
+\pool{gold+negatives}        & 108.7 & 108   & 20--240 \\
+\bottomrule
+\end{tabular}
+\caption{Candidate passages per claim in each pool. With $k = 5$, selection methods on \pool{pubhealth} return almost the whole pool.}
+\label{tab:pools}
+\end{table}
+
+\paragraph{Conditions.}
+A condition is one selection method on one pool.
+We run 29 conditions per verifier on the same 100 claims: no evidence; baseline and random, BM25, query expansion, dense and cross-encoder on \pool{web} and \pool{pubhealth}; the four rankers and random on \pool{combined}; multihop; and random plus the four rankers on each controlled pool.
+
+\paragraph{Verifiers.}
+We ran three verifier versions: \textbf{v1}, gemma3:4b with label-only output; \textbf{v2}, gemma3:4b with the rationale first, sharper label definitions and the rule for \lbl{unproven}; and \textbf{12B}, gemma3:12b with the v2 prompt.
+All 4B numbers are v2 unless stated.
+The 4B model ran on a laptop GPU with 4\,GB of memory (about 4.5\,s per call, about 5 hours for all conditions); the 12B model ran on a Kaggle T4 GPU.
+Search queries were written by the 4B model in every condition.
+
+\paragraph{Metrics and tests.}
+We report accuracy (the verifiability rate) with a 95\% bootstrap confidence interval over claims (2{,}000 resamples; \citealp{efron1993bootstrap}), macro-F1 and per-label accuracy, which catch a verifier that scores well by favouring one label.
+Two conditions are compared on the same claims with the exact McNemar test \citep{mcnemar1947note}, which counts only the claims on which they disagree.
+With 100 claims, a confidence interval spans about $\pm 10$ points, so only gaps of roughly 15 points reach $p < 0.05$.
+We run about 30 tests, so values just under 0.05 should be read with caution.
+As retrieval measures we report gold recall and \textit{expl\_sim}, the highest cosine similarity between the gold explanation and any selected passage.
+
+\paragraph{Implementation.}
+The code is a Python package of about 1{,}100 lines driven by a command-line script (Appendix~\ref{app:repro}).
+Rankers run on CPU (rank-bm25, Sentence-Transformers).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Results and Analysis}
+\label{sec:results}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\subsection{Evidence source and ranking method}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{img/comparison}
+\caption{Accuracy for every method on the three original pools, with both verifiers. Dots are accuracy, lines 95\% bootstrap confidence intervals; the top row and the dashed lines are each verifier's no-evidence score; grey rows are the controls. $^1$Search-API snippets of the top five pages (web) or first five article passages (PUBHEALTH). $^2$Article passages first, then a new web search if they are judged insufficient.}
+\label{fig:comparison}
+\end{figure*}
+
+\begin{table*}[t]
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Comparison & gemma3:4b & gemma3:12b \\
+\midrule
+BM25 (\pool{combined}) vs no evidence           & 55\% vs 34\%, \pv{0.004} & 60\% vs 39\%, \pv{0.002} \\
+BM25 (\pool{combined}) vs random (\pool{combined}) & 55\% vs 37\%, \pv{0.006} & 60\% vs 44\%, \pv{0.026} \\
+Cross-encoder (\pool{combined}) vs random      & 45\% vs 37\%, \pv{0.24}  & 59\% vs 44\%, \pv{0.017} \\
+BM25 + query exp.\ (\pool{combined}) vs random & 49\% vs 37\%, \pv{0.09}  & 59\% vs 44\%, \pv{0.028} \\
+Dense (\pool{combined}) vs random              & 46\% vs 37\%, \pv{0.16}  & 55\% vs 44\%, \pv{0.11} \\
+BM25 vs cross-encoder (\pool{combined})        & 55\% vs 45\%, \pv{0.052} & 60\% vs 59\%, \pv{1.0} \\
+BM25 vs dense (\pool{combined})                & 55\% vs 46\%, \pv{0.15}  & 60\% vs 55\%, \pv{0.36} \\
+BM25: \pool{combined} vs \pool{web}            & 55\% vs 42\%, \pv{0.019} & 60\% vs 45\%, \pv{0.014} \\
+BM25 (\pool{web}) vs no evidence               & 42\% vs 34\%, \pv{0.28}  & 45\% vs 39\%, \pv{0.43} \\
+BM25 (\pool{web}) vs random (\pool{web})       & 42\% vs 42\%, \pv{1.0}   & 45\% vs 47\%, \pv{0.85} \\
+\bottomrule
+\end{tabular}
+\caption{Paired comparisons on the original pools (exact McNemar test, 100 claims).}
+\label{tab:tests}
+\end{table*}
+
+Figure~\ref{fig:comparison} and Table~\ref{tab:tests} show the main comparison.
+Four findings hold with both verifiers.
+
+\textbf{Evidence helps only when fact-checker text is in the pool.}
+BM25 over \pool{combined} beats no evidence by 21 points with either verifier, and random passages from the same pool by 16--18 points.
+The same method on \pool{web} loses 13--15 points (\pv{0.019} and \pv{0.014}).
+
+\textbf{Web-only evidence is no better than no evidence.}
+Every method on \pool{web} scores 32--47\%, and none beats no evidence or random web passages.
+The rankers do find more relevant passages than chance: \textit{expl\_sim} rises from 0.73 for random web passages to 0.77--0.78, and from 0.75 to 0.83 in \pool{combined}; but the verifier does not turn this into correct labels on the web.
+
+\textbf{The ranking method matters little.}
+Within \pool{combined}, the 12B verifier puts BM25, query expansion and the cross-encoder within one point of each other.
+With the 4B verifier BM25 led by 9--10 points, but that lead did not survive the stronger verifier.
+
+\textbf{The larger verifier helps everywhere.}
+Accuracy rises by 1 to 17 points in all 29 conditions, significantly in nine (the cross-encoder on \pool{combined} and \pool{pubhealth}, dense on \pool{pubhealth} and \pool{web}, and five controlled-pool conditions).
+
+On \pool{pubhealth}, ranking cannot matter: the median article yields 6 passages and $k = 5$, so random selection (63\% with the 12B) is level with the best ranker.
+This is what the controlled pools address.
+
+\subsection{Controlled pools: ranking matters once the pool is hard}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{img/controlled}
+\caption{Accuracy on the controlled pools, with \pool{pubhealth} for reference. $^3$The claim's article passages plus passages of other health articles, padded to the size of its web pool. $^4$One gold article passage, the web passages and other-article passages, padded to the size of the combined pool.}
+\label{fig:controlled}
+\end{figure*}
+
+\begin{table*}[t]
+\centering
+\small
+\begin{tabular}{lccccc}
+\toprule
+Method & \pool{pubhealth} & \pool{pubh.+distractors} & \pool{gold+negatives} & \pool{web} & Gold recall (distr.\ / gold+neg.) \\
+\midrule
+No evidence       & 34 / 39 & 34 / 39 & 34 / 39 & 34 / 39 & -- \\
+Random            & 55 / 63 & \textbf{28 / 38} & 33 / 43 & 42 / 47 & 7 / 7 \\
+BM25              & 50 / 60 & 50 / \textbf{66} & \textbf{52 / 56} & 42 / 45 & 90 / \textbf{73} \\
+BM25 + query exp. & 51 / 60 & 52 / 64 & 46 / 47 & 40 / 41 & 88 / 63 \\
+Dense             & 51 / 63 & 50 / 60 & 43 / 56 & 32 / 46 & 94 / 67 \\
+Cross-encoder     & 51 / 63 & 47 / 64 & 45 / 54 & 41 / 43 & 92 / 69 \\
+\bottomrule
+\end{tabular}
+\caption{Accuracy (\%) with gemma3:4b / gemma3:12b, and gold recall (\%), which depends only on the ranker.}
+\label{tab:controlled}
+\end{table*}
+
+Figure~\ref{fig:controlled} and Table~\ref{tab:controlled} give the results on the controlled pools.
+
+\textbf{Random's good \pool{pubhealth} score came from the pool's size.}
+Padded to web size, random passages fall from 55\% to 28\% with the 4B ($p < 0.001$) and from 63\% to 38\% with the 12B (\pv{0.001}), below or at the no-evidence level.
+Given unrelated paragraphs, both verifiers mostly answer \lbl{unproven} (81 and 56 of 100 claims).
+
+\textbf{Every ranker beats random on the hard pool}, by 19--24 points with the 4B and 22--28 points with the 12B ($p \le 0.004$ in all eight comparisons).
+This is the first pool where ranking makes a significant difference.
+The distractors cost the rankers nothing: gold recall stays at 88--94\%, and BM25 scores the same on both article pools with the 4B (50\%) and slightly more with the 12B (66\% vs 60\%, \pv{0.15}).
+Passages about other topics are easy to rank out.
+
+\textbf{One gold paragraph carries most of the article's value.}
+With BM25, \pool{gold+negatives} beats \pool{web} with both verifiers: 52\% vs 42\% with the 4B (\pv{0.041}) and 56\% vs 45\% with the 12B (\pv{0.035}).
+It is not significantly different from the full \pool{combined} pool (55\% and 60\%).
+
+\textbf{BM25 finds the gold paragraph best in a mixed pool} (73\%, against 63--69\%) and is the ranker most clearly above random there (\pv{0.003} with the 4B, \pv{0.041} with the 12B).
+The neural rankers score web passages on the same topic as highly as the gold paragraph, while exact word overlap with the claim favours it.
+
+\textbf{The verifier sets the ceiling.}
+With exactly the same passages, the 12B beats the 4B by 14--17 points on the hard pool (BM25 66\% vs 50\%, \pv{0.005}; cross-encoder 64\% vs 47\%, \pv{0.002}).
+When the gold paragraph is in the top five of the hard pool, the 12B is right on 65\% of claims and the 4B on 49\%; when it is missing, both drop (40\% and 34\%).
+
+\subsection{Latency}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{img/latency}
+\caption{Median ranking time per claim on \pool{web} (log scale, CPU). The dashed line is one gemma3:4b verifier call.}
+\label{fig:latency}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lrr}
+\toprule
+Step & Median & 95th pct. \\
+\midrule
+Random            & $<$0.1\,ms & $<$0.1\,ms \\
+BM25              & 6.4\,ms & 14\,ms \\
+BM25 + query exp. & 6.8\,ms & 15\,ms \\
+Cross-encoder     & 3.5\,s  & 7.0\,s \\
+Dense bi-encoder  & 5.9\,s  & 11.2\,s \\
+\midrule
+Verifier call (4B) & 4.8\,s & mean 6.8\,s \\
+\bottomrule
+\end{tabular}
+\caption{Time per claim on \pool{web} (about 102 passages, CPU, median of 3 repeats, models loaded first). Verifier times come from 642 uncached calls.}
+\label{tab:latency}
+\end{table}
+
+Table~\ref{tab:latency} and Figure~\ref{fig:latency} compare ranking cost with one verifier call.
+BM25 costs nothing next to the verifier, but each neural ranker takes about as long as a verifier call.
+Web passages are new for every claim, so their embeddings cannot be computed in advance, and the 12-layer dense model is slower than the 6-layer cross-encoder.
+Since no neural ranker is significantly more accurate than BM25 on any pool, BM25 offers the best trade-off between accuracy and cost.
+
+\subsection{Per-label behaviour}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{img/per_label}
+\caption{Accuracy per gold label with BM25 for the three verifier versions. The dashed line is chance (25\%).}
+\label{fig:perlabel}
+\end{figure*}
+
+Aggregate accuracy hides a verifier that uses only some of the labels (Figure~\ref{fig:perlabel}).
+\textbf{v1 never predicted \lbl{unproven} when given evidence} and answered \lbl{mixture} 51--67\% of the time, so its high accuracy on \lbl{mixture} claims was guessing; without evidence it did the opposite, answering \lbl{unproven} for 78\% of claims.
+\textbf{v2 fixed this with the prompt alone}: asking for a rationale before the label, defining \lbl{unproven} as the state of scientific knowledge rather than the absence of passages, and adding an explicit rule raised \lbl{unproven} accuracy to 52\% (BM25, \pool{combined}) and macro-F1 from 0.47 to 0.56, with accuracy unchanged (54\% to 55\%).
+\textbf{The 12B trades back}: it is better on \lbl{true}, \lbl{false} and \lbl{mixture} claims but falls to 20\% on \lbl{unproven}, again leaning on \lbl{mixture} (47\% of its predictions).
+\textbf{False claims fail on web evidence}: with BM25 on \pool{web}, accuracy on \lbl{false} claims is 16\% (4B) and 20\% (12B), against 44\% and 56\% when article text is available.
+Without a refuting passage, the verifier calls a false claim \lbl{unproven} (4B) or \lbl{mixture} (12B).
+
+The no-evidence control also differs across verifiers: the 4B answers \lbl{unproven} for 81\% of claims, so its 34\% mostly reflects that default, while the 12B spreads its answers over all labels and reaches 39\% from its own knowledge, which may include memorised fact-checks from 2010--2020.
+
+\subsection{Ablation and multihop}
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lrr}
+\toprule
+Configuration (BM25) & 4B & 12B \\
+\midrule
+\pool{pubhealth}                   & 50\% & 60\% \\
+\pool{combined}                    & 55\% & 60\% \\
+\pool{web}                         & 42\% & 45\% \\
+Multihop                           & 55\% & 58\% \\
+\quad claims sent to web stage     & 73\% & 58\% \\
+\bottomrule
+\end{tabular}
+\caption{Evidence-source ablation and the multihop variant.}
+\label{tab:ablation}
+\end{table}
+
+Article passages alone verify as well as article plus web (Table~\ref{tab:ablation}); for the 12B, \pool{pubhealth} beats \pool{web} by 15 points (\pv{0.017}).
+Part of this advantage is leakage by construction: the passages come from the fact-check article, whose reasoning remains after the verdict sentences are removed.
+Multihop matches single-stage retrieval but does not beat it (12B: 58\% vs 60\%, $p \ge 0.77$).
+The 12B judges the article evidence sufficient more often (42\% of claims vs 27\% for the 4B), and the web passages it adds when it does search are no more useful than in the web-only condition.
+
+\subsection{Error analysis}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{img/errors}
+\caption{Manual error categories for the gemma3:12b verifier with BM25.}
+\label{fig:errors}
+\end{figure}
+
+We hand-labelled the mismatches of the 12B with BM25: 28 on \pool{web} and 23 on \pool{combined}, sampled up to 7 per gold label.
+For each, we noted the fact that decides the gold label (from the journalist's explanation) and checked whether it appears in the five passages.
+\textbf{Retrieval}: the deciding fact is not in the passages.
+\textbf{Stale}: the passages describe a different period, which changes the answer.
+\textbf{Verifier}: the fact is there, but the verifier misjudged it.
+\textbf{Label}: the gold label depends on something outside the claim's wording (all 9 cases are healthnewsreview.org items, whose label rates a press release).
+
+Web-only errors are mostly retrieval failures (16 of 28), while errors with article text are mostly the verifier's (17 of 23, mostly hedging with \lbl{mixture}), as Figure~\ref{fig:errors} shows.
+Five of the seven \lbl{false}-claim errors on \pool{web} are retrieval failures: with fact-checking sites excluded, the refutation is often nowhere else.
+In all three stale cases the no-evidence run was correct, so outdated passages turned a right answer into a wrong one.
+Asked to categorise each mismatch itself, gemma3:12b answered ``verifier'' for 50 of 51 and agreed with our labels on only 25\% of web cases.
+Table~\ref{tab:examples} gives examples.
+
+\begin{table*}[t]
+\centering
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.38\textwidth}>{\raggedright\arraybackslash}X l}
+\toprule
+Claim (gold $\to$ predicted, pool) & What the evidence showed & Category \\
+\midrule
+``Johns Hopkins University published this `excellent summary' on avoiding COVID-19'' (\lbl{false} $\to$ \lbl{unproven}, web) & Passages about Johns Hopkins webinars; nothing about the fake list or its DNA/RNA error & Retrieval \\
+``A jewelry company is making jewelry out of unwanted human embryos'' (\lbl{true} $\to$ \lbl{false}, web) & Passages on the ethics of embryo research; the Australian jeweller never appears & Retrieval \\
+``Trump will announce that a scientist finally found vaccine to cure corona virus'' (\lbl{false} $\to$ \lbl{mixture}, web; claim from April 2020) & Passages from December 2020, when vaccines existed and Trump called them a ``miracle'' & Stale \\
+``Yoga may lessen side effects in men undergoing prostate cancer treatment'' (\lbl{false} $\to$ \lbl{true}, both pools) & Good evidence that yoga helps; the \lbl{false} label judged the press release's reporting & Label \\
+``A 9-year-old girl was paralyzed as a result of receiving a flu shot'' (\lbl{unproven} $\to$ \lbl{mixture}, combined) & The article says no causal link is established and the data are insufficient & Verifier \\
+\bottomrule
+\end{tabularx}
+\caption{Examples of hand-labelled errors of gemma3:12b with BM25.}
+\label{tab:examples}
+\end{table*}
+
+\subsection{Discussion}
+
+\textbf{The ranking method is not the bottleneck.}
+On the original pools the rankers are statistically indistinguishable, and on the padded article pool they stay within 6 points of each other with either verifier.
+A plausible reason is that the passages that matter (fact-check paragraphs, news about the claim) repeat the claim's own wording, which lexical matching rewards; this also explains why BM25 finds the gold paragraph most often.
+Some ranking is needed, though: on a pool of about 100 passages, any ranker beats random selection by about 20 points.
+
+\textbf{The open web is a weak source for refuting health misinformation.}
+Once fact-checkers are excluded, the pages that best match a viral claim tend to discuss its topic without addressing it, or repeat it.
+The verifier reads the absence of support as \lbl{unproven} or \lbl{mixture}, not \lbl{false}; absence of support is not refutation, and a verifier cannot fix what retrieval does not supply.
+
+\textbf{The verifier sets the ceiling on good evidence.}
+With article text available, most remaining errors are the verifier hedging with \lbl{mixture}.
+A larger model and a reasoning-first prompt each gave real gains; our best result (66\%, BM25 on the padded article pool with the 12B) approaches the roughly 70\% that \citet{kotonya2020explainable} report with a fine-tuned model and the gold article.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Limitations and Future Work}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\begin{itemize}[noitemsep,topsep=2pt]
+    \item \textbf{Sample size.} 100 claims give confidence intervals of about $\pm 10$ points; differences under about 15 points cannot be resolved.
+    \item \textbf{Leakage.} Article passages come from the fact-check itself; verdict sentences were removed, but the reasoning remains, so \pool{pubhealth} and \pool{combined} scores are an upper bound. The controlled pools do not remove this: the gold paragraph is, by construction, the passage closest to the verdict's explanation.
+    \item \textbf{Incomplete web pages.} 44\% of the 1{,}620 retrieved pages refused automated download (mostly HTTP 403, e.g.\ cdc.gov) and contribute only their snippet. We did not try to bypass sites' bot protection.
+    \item \textbf{Label noise.} News headlines labelled \lbl{true} and press-release ratings (12 of 100 claims) make some gold labels unreachable from the claim text.
+    \item \textbf{One model family, one run.} Both verifiers are Gemma~3, the queries were written by the 4B model, and all runs used temperature 0 with a fixed seed, so there is no run-to-run variance estimate.
+    \item \textbf{Single annotator.} The error categories were assigned by us without a second annotator, so no agreement is reported.
+\end{itemize}
+Natural next steps are to rank web passages with the generated queries rather than the raw claim, add curated sources (PubMed abstracts, WHO and CDC pages) as a separate pool, measure sensitivity to $k$, add a blind human baseline, and double-annotate the error analysis.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Use of AI Tools}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\todo{Check that this statement matches how you actually used AI tools, and edit it before submission.}
+We used Claude (Anthropic), through the Claude Code assistant, during the project.
+It helped write and debug parts of the pipeline code (in particular the evaluation, statistics, controlled-pool, latency and figure scripts), compute and summarise the statistical tests, and draft and revise the text of this report and of the poster.
+The research question, the choice of experiments, the manual error analysis and the final decisions are ours.
+We reviewed all generated code and text, checked the reported numbers against the result files, and take full responsibility for the content.
+Separately from this, Gemma~3 models are part of the studied system (query generation and verification).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Conclusion}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+We asked how much the choice of ranking method affects the verification of health claims from evidence retrieved on the live web.
+The answer is: little, compared with where the evidence comes from and which model reads it, provided some ranking is done at all.
+Evidence lifts accuracy from 39\% to 60\% only when fact-checker text is in the pool, and web evidence alone does no better than none, mostly because the deciding fact is never retrieved.
+Controlled pools show that ranking does matter once relevant passages are hidden among about 100 others, where every ranker beats random selection by about 20 points; no neural ranker significantly beats BM25, which finds the gold paragraph most often in the mixed pool and is 500 to 900 times faster.
+Given the same passages, a larger verifier gains 14--17 points.
+For a tool meant to prevent harm, these results argue for curated, authoritative sources over general web search, a simple lexical ranker, and a verifier that says clearly when nothing it found settles a claim.
+
+% Entries for the entire Anthology, followed by custom entries
+\bibliography{anthology,custom}
+\bibliographystyle{acl_natbib}
+
+\appendix
+
+\section{Verifier Prompt}
+\label{app:prompt}
+The system message is ``You are a careful fact-checker of public-health claims. You judge a claim using the evidence passages you are given.''
+The user message is:
+{\small
+\begin{verbatim}
+Claim: "<claim>"
+
+Evidence:
+[1] (<domain>, <date>) <passage, max 180 words>
+...
+[5] (...) ...
+
+Decide the veracity of the claim. Base your
+decision on the evidence. If the evidence is
+missing or irrelevant, rely on your own
+knowledge: never choose 'unproven' merely
+because no useful passages were given.
+Labels:
+- true: the claim's main assertion is accurate.
+- false: the claim's main assertion is wrong or
+  contradicted.
+- mixture: the claim combines accurate and
+  inaccurate parts (e.g. a real finding that is
+  exaggerated, or a correct fact used for a
+  misleading conclusion). Only choose it when
+  you can name both a true part and a false
+  part; do not use it as a hedge when you are
+  unsure.
+- unproven: the claim asserts something (often
+  a cause, cure or risk) that the available
+  science or reporting cannot confirm or
+  refute, e.g. the support is anecdotal,
+  preliminary, disputed or missing. This
+  describes the state of knowledge about the
+  claim in the world, not whether passages
+  were given to you.
+
+Rule: if the claim asserts a cause, effect,
+cure or risk and the evidence says this link
+has not been established (no conclusive
+studies, insufficient data, only anecdotes or
+ongoing investigation), choose 'unproven'
+rather than 'mixture' or 'false'.
+
+First write a rationale of at most two
+sentences on what is known about the claim's
+main assertion, then give the label.
+Answer only with JSON: {"rationale": "...",
+"label": "<true|false|mixture|unproven>"}
+\end{verbatim}
+}
+\noindent The output is constrained by a JSON schema with the two fields in this order and the label restricted to the four values, and generation is capped at 256 tokens.
+
+\section{Reproducing the Results}
+\label{app:repro}
+The experiment runs from \texttt{main.py}.
+With the \texttt{cache/} folder present, every stage after \texttt{pools} needs no search credits.
+{\small
+\begin{verbatim}
+pip install -r requirements.txt
+python main.py sample    # stratified sample
+python main.py pools     # queries, search, fetch,
+                         # chunk, controlled pools
+python main.py run       # all conditions
+python main.py stats     # dataset statistics
+python main.py latency   # ranking time
+python main.py evaluate  # metrics, tests
+python main.py errors --condition bm25@web
+python main.py errors-summary
+python main.py figure    # all figures
+WRFC_VERIFIER=gemma3:12b python main.py run
+\end{verbatim}
+}
+\noindent Useful options: \texttt{--limit N} (N claims per label), \texttt{--conditions} (a subset), \texttt{--skip-multihop}.
+Each verifier writes to its own results folder (\texttt{results/} for gemma3:4b, \texttt{results\_gemma3\_12b/}), containing \texttt{metrics.csv} and \texttt{summary.md} (one row per condition), \texttt{runs/*.jsonl} (every prediction with its rationale and the five passages the verifier saw), confusion matrices, and the hand-labelled error analysis.
+The figures of this report are produced by \texttt{report/make\_figures.py}.
+
+\end{document}
