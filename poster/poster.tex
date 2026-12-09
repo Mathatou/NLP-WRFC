@@ -1,0 +1,165 @@
+\documentclass{beamer}
+%% FIT poster template (beamerposter), A3 landscape.
+%% For portrait: orientation=portrait. If the text overflows, lower scale (e.g. 1.6).
+\usepackage[size=a3,orientation=landscape,scale=1.5]{beamerposter}
+\usetheme{LLT-poster}
+\usecolortheme{FIT}
+
+\usepackage[utf8]{inputenc}
+\usefonttheme{serif}
+\usefonttheme{professionalfonts}
+\usepackage{ebgaramond}
+\usepackage{ebgaramond-maths}
+
+\usepackage{hyperref}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows,positioning}
+
+\setbeamertemplate{bibliography entry title}{}
+\setbeamertemplate{bibliography entry author}{}
+\setbeamertemplate{bibliography entry location}{}
+\setbeamertemplate{bibliography item}{}
+\setbeamercolor*{bibliography entry title}{fg=black}
+\setbeamercolor*{bibliography entry author}{fg=black}
+\setbeamercolor*{bibliography entry location}{fg=black}
+\setbeamercolor*{bibliography entry note}{fg=black}
+
+% [short author] is printed under the names in typewriter font (e.g. your FIT logins).
+\author[]{Mathias Aubry, Hadrien Chenal \quad{\normalfont(mentor: Lucia Makaiova)}}
+\title{Does web evidence help an LLM fact-check health claims?}
+\institute{Faculty of Information Technology, Brno University of Technology \,$\cdot$\, ZPJa project \,$\cdot$\, December 2026}
+
+\begin{document}
+\begin{frame}[fragile]\centering
+
+\begin{columns}[T]
+
+%%%% Column 1: question, pipeline, setup, references
+\begin{column}{.31\textwidth}
+
+\begin{block}{Question}
+\begin{itemize}
+\item LLMs are used as health advisers, and health claims online range from sound to dangerous.
+\item \textbf{Can an LLM verify a health claim from evidence it retrieves itself from the open web?}
+\item Does the passage-ranking method matter?
+\end{itemize}
+\end{block}
+
+\begin{block}{Pipeline}
+\centering
+\begin{tikzpicture}[
+    node distance=0.35cm,
+    box/.style={draw=fitblue, very thick, rounded corners=4pt, fill=white,
+                 text width=0.84\linewidth, align=left, inner sep=7pt},
+    lastbox/.style={box, fill=fitblue!15},
+    arr/.style={->, >=stealth, very thick, fitblue}]
+  \node[box] (q) {\textbf{1 Query}: the LLM writes 3 search queries};
+  \node[box, below=of q] (s) {\textbf{2 Search}: fact-checking sites excluded};
+  \node[box, below=of s] (c) {\textbf{3 Chunk}: 10 pages $\to$ 150-word passages};
+  \node[box, below=of c] (p) {\textbf{4 Pool}: web, fact-check article, or both};
+  \node[box, below=of p] (r) {\textbf{5 Rank}: BM25, dense, cross-encoder};
+  \node[lastbox, below=of r] (v) {\textbf{6 Verify}: top 5 passages $\to$ LLM $\to$ label};
+  \foreach \x/\y in {q/s, s/c, c/p, p/r, r/v} \draw[arr] (\x) -- (\y);
+\end{tikzpicture}
+\end{block}
+
+\begin{block}{Data and setup}
+\begin{itemize}
+\item \textbf{100 PUBHEALTH claims}~\cite{Kotonya:2020:PUBHEALTH}, 25 per label (true, false, mixture, unproven): chance is 25\,\%.
+\item \textbf{Controlled pools}: the article padded with other articles' paragraphs; one gold paragraph + web + negatives.
+\item \textbf{Controls}: no evidence, random passages.
+\item \textbf{Verifiers}: Gemma~3 4B and 12B~\cite{Gemma:2025:Gemma3}, temperature 0.
+\end{itemize}
+\end{block}
+
+\begin{block}{References}
+\scriptsize
+\nocite{Robertson:2009:BM25,Reimers:2019:SBERT}
+\bibliographystyle{apalike}
+\bibliography{refs}
+\end{block}
+
+\end{column}
+
+%%%% Columns 2-3: results
+\begin{column}{.66\textwidth}
+
+\begin{block}{Evidence source decides; ranking matters once the pool is hard}
+\centering
+\includegraphics[width=\linewidth]{img/comparison}
+
+\raggedright
+\begin{columns}[T,totalwidth=\linewidth]
+\begin{column}{.32\linewidth}
+\textbf{Article + web}: 60\,\% vs 39\,\% with no evidence ($p = 0.002$). Web only: 45\,\%, no better than none.
+\end{column}
+\begin{column}{.32\linewidth}
+\textbf{With distractors}, random passages fall to 28--38\,\%; every ranker reaches 47--66\,\% ($p \le 0.004$).
+\end{column}
+\begin{column}{.32\linewidth}
+\textbf{Same passages, bigger verifier}: the 12B beats the 4B by 14--17 points on the hard pool.
+\end{column}
+\end{columns}
+\end{block}
+
+\begin{columns}[T,totalwidth=\linewidth]
+
+\begin{column}{.31\linewidth}
+\begin{block}{Controlled pools}
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+\textbf{4B / 12B} & \textbf{+ distractors} & \textbf{Gold + neg.} \\
+\midrule
+No evidence & 34 / 39 & 34 / 39 \\
+Random      & \textbf{28 / 38} & 33 / 43 \\
+BM25        & 50 / \textbf{66} & \textbf{52 / 56} \\
+Dense       & 50 / 60 & 43 / 56 \\
+Cross-enc.  & 47 / 64 & 45 / 54 \\
+\bottomrule
+\end{tabular}
+
+\raggedright
+\vspace{0.4em}
+Accuracy in \%. BM25 finds the gold paragraph most often (73\,\%).
+\end{block}
+\begin{block}{Limitations}
+\begin{itemize}
+\item 100 claims: CI $\pm$10 points.
+\item The article is the fact-check itself: an upper bound.
+\item 44\,\% of pages blocked: snippets only.
+\end{itemize}
+\end{block}
+\end{column}
+
+\begin{column}{.31\linewidth}
+\begin{block}{Latency}
+\centering
+\includegraphics[width=\linewidth]{img/latency}
+
+\raggedright
+Neural rankers take as long as a verifier call; BM25 takes 6\,ms.
+\end{block}
+\end{column}
+
+\begin{column}{.31\linewidth}
+\begin{block}{Conclusions}
+\begin{itemize}
+\item \textbf{Source matters most}: one fact-check paragraph beats 100 web passages.
+\item \textbf{Rank, but simply}: BM25 is as accurate as neural rankers and far cheaper.
+\item \textbf{The verifier is the next limit.}
+\end{itemize}
+\end{block}
+
+\end{column}
+
+\end{columns}
+
+\end{column}
+\end{columns}
+
+\end{frame}
+\end{document}
