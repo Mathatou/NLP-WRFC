@@ -4,13 +4,21 @@ A pool holds:
   - pubhealth : chunks of the PUBHEALTH fact-check article (main_text), verdict sentences scrubbed
   - web       : chunks of the top-N retrieved web pages (fact-checkers excluded)
   - snippets  : the search API's own snippets for those pages, in API rank order (baseline)
+Two controlled pools are derived from it without new searches (see build_extra):
+  - pubhealth_hard, combined_gold
 """
 import json
+import random
 import re
+from functools import lru_cache
 from urllib.parse import urlparse
 
-from .config import (CACHE_DIR, CHUNK_STRIDE, CHUNK_WORDS, MAX_CHUNKS_PER_PAGE,
-                     MIN_CHUNK_WORDS, N_PAGES)
+import numpy as np
+import pandas as pd
+
+from .config import (CACHE_DIR, CHUNK_STRIDE, CHUNK_WORDS, CLEANED_DATASET_PATH,
+                     MAX_CHUNKS_PER_PAGE, MIN_CHUNK_WORDS, N_PAGES, SEED)
+from .data import HEALTH_SUBJECTS
 from .fetch import fetch_pages
 from .search import generate_queries, search_web
 
@@ -98,6 +106,76 @@ def load_pool(claim_id: str) -> dict:
     return json.loads((POOL_DIR / f"{claim_id}.json").read_text())
 
 
+# --- Controlled pools: a gold paragraph among negatives ----------------------------------
+# gold          : the chunk of the claim's own article most similar to the expert explanation
+# pubhealth_hard: the whole own article + chunks of random other health articles, padded to the
+#                 size of the claim's web pool, so retrieval is as hard as on the web
+# combined_gold : the gold chunk + the claim's web passages + random other-article chunks (as
+#                 many as the own article's non-gold chunks: same size as the old combined pool)
+EXTRA_DIR = CACHE_DIR / "pools_extra"
+NEG_CHUNKS_PER_ARTICLE = 3
+
+
+@lru_cache(None)
+def _negative_articles() -> list[tuple[str, str]]:
+    """(claim_id, main_text) of every usable health article in PUBHEALTH."""
+    df = pd.read_csv(CLEANED_DATASET_PATH, sep="\t", dtype={"claim_id": str})
+    df = df[df["subjects"].fillna("").str.contains(HEALTH_SUBJECTS)]
+    df = df[df["main_text"].fillna("").str.split().str.len() >= 80]
+    return list(zip(df["claim_id"], df["main_text"]))
+
+
+def _negatives(claim_id: str, n: int) -> list[dict]:
+    rng = random.Random(f"neg-{claim_id}-{SEED}")
+    arts = [a for a in _negative_articles() if a[0] != claim_id]
+    rng.shuffle(arts)
+    out = []
+    for cid, text in arts:
+        if len(out) >= n:
+            break
+        chunks = chunk_text(scrub_verdicts(str(text)))
+        for j in rng.sample(range(len(chunks)), min(NEG_CHUNKS_PER_ARTICLE, len(chunks))):
+            out.append({"pid": f"neg-{cid}-{j}", "source": "negative", "url": None,
+                        "domain": "pubhealth_other", "date": None, "text": chunks[j]})
+    return out[:n]
+
+
+def gold_chunk(pool: dict, explanation: str) -> str | None:
+    from .rankers import embed
+    if not pool["pubhealth"]:
+        return None
+    e = embed([str(explanation)])[0]
+    sims = embed([p["text"] for p in pool["pubhealth"]]) @ e
+    return pool["pubhealth"][int(np.argmax(sims))]["pid"]
+
+
+def build_extra(row, pool: dict, refresh: bool = False) -> dict:
+    path = EXTRA_DIR / f"{row['claim_id']}.json"
+    if path.exists() and not refresh:
+        return json.loads(path.read_text())
+    n_hard = max(0, len(pool["web"]) - len(pool["pubhealth"]))
+    n_comb = max(0, len(pool["pubhealth"]) - 1)
+    extra = {"gold_pid": gold_chunk(pool, row["explanation"]),
+             "negatives": _negatives(row["claim_id"], max(n_hard, n_comb)),
+             "n_hard": n_hard, "n_comb": n_comb}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(extra))
+    return extra
+
+
+def load_extra(claim_id: str) -> dict:
+    path = EXTRA_DIR / f"{claim_id}.json"
+    if not path.exists():
+        raise SystemExit("Controlled pools missing: run `python main.py pools` first.")
+    return json.loads(path.read_text())
+
+
+def _shuffled(passages: list[dict], key: str) -> list[dict]:
+    out = list(passages)
+    random.Random(key).shuffle(out)
+    return out
+
+
 def pool_passages(pool: dict, which: str) -> list[dict]:
     if which == "pubhealth":
         return pool["pubhealth"]
@@ -105,4 +183,12 @@ def pool_passages(pool: dict, which: str) -> list[dict]:
         return pool["web"]
     if which == "combined":
         return pool["pubhealth"] + pool["web"]
+    if which in ("pubhealth_hard", "combined_gold"):
+        ex = load_extra(pool["claim_id"])
+        if which == "pubhealth_hard":
+            ps = pool["pubhealth"] + ex["negatives"][:ex["n_hard"]]
+        else:
+            gold = [p for p in pool["pubhealth"] if p["pid"] == ex["gold_pid"]]
+            ps = gold + pool["web"] + ex["negatives"][:ex["n_comb"]]
+        return _shuffled(ps, f"{which}-{pool['claim_id']}")
     raise ValueError(which)

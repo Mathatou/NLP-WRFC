@@ -41,12 +41,33 @@ def explanation_similarity(runs: pd.DataFrame) -> pd.Series:
     return pd.Series(sims, index=runs.index)
 
 
+GOLD_POOLS = {"pubhealth", "combined", "pubhealth_hard", "combined_gold", "multihop"}
+
+
+def gold_in_topk(runs: pd.DataFrame) -> pd.Series:
+    """1 if the claim's gold paragraph is among the top-k evidence; NaN where the pool lacks it."""
+    from .pools import EXTRA_DIR
+    import json
+    gold = {}
+    for f in EXTRA_DIR.glob("*.json"):
+        gold[f.stem] = json.loads(f.read_text()).get("gold_pid")
+    out = []
+    for cid, pool, ev in zip(runs["claim_id"], runs["pool"], runs["evidence"]):
+        g = gold.get(str(cid))
+        if pool not in GOLD_POOLS or g is None:
+            out.append(np.nan)
+        else:
+            out.append(float(any(p.get("pid") == g and p.get("source") == "pubhealth" for p in ev)))
+    return pd.Series(out, index=runs.index)
+
+
 def evaluate() -> pd.DataFrame:
     runs = pd.DataFrame(load_runs())
     if runs.empty:
         raise SystemExit("No runs found: run `python main.py run` first.")
     runs["correct"] = runs["pred"] == runs["gold"]
     runs["expl_sim"] = explanation_similarity(runs)
+    runs["gold_in_topk"] = gold_in_topk(runs)
 
     # paired references: no-evidence control and random evidence from the same pool
     by_cond = {c: g.set_index("claim_id")["correct"] for c, g in runs.groupby("condition")}
@@ -60,7 +81,8 @@ def evaluate() -> pd.DataFrame:
                "macro_f1": f1_score(g["gold"], g["pred"], labels=LABELS, average="macro",
                                     zero_division=0),
                "invalid": int((g["pred"] == "invalid").sum()),
-               "expl_sim": g["expl_sim"].mean()}
+               "expl_sim": g["expl_sim"].mean(),
+               "gold_recall": g["gold_in_topk"].mean()}
         for lab in LABELS:
             m = g["gold"] == lab
             row[f"acc_{lab}"] = g.loc[m, "correct"].mean() if m.any() else np.nan
@@ -95,7 +117,7 @@ def evaluate() -> pd.DataFrame:
 
 def write_summary(metrics: pd.DataFrame):
     cols = ["condition", "n", "accuracy", "ci95_low", "ci95_high", "macro_f1",
-            *[f"acc_{l}" for l in LABELS], "expl_sim", "p_vs_no_evidence", "p_vs_random"]
+            *[f"acc_{l}" for l in LABELS], "expl_sim", "gold_recall", "p_vs_no_evidence", "p_vs_random"]
     if "hop2_rate" in metrics:
         cols.append("hop2_rate")
     cols = [c for c in cols if c in metrics]
@@ -103,7 +125,9 @@ def write_summary(metrics: pd.DataFrame):
     lines = ["# Verifiability rate per condition", "",
              "accuracy = verifiability rate (% predictions matching the gold label); "
              "acc_<label> = per-label recall; expl_sim = max cosine(gold explanation, top-k "
-             "evidence) as a retrieval-quality proxy; p_vs_* = exact McNemar p-values.", ""]
+             "evidence) as a retrieval-quality proxy; gold_recall = share of claims whose gold paragraph "
+             "(own-article chunk closest to the explanation) is in the top-k, for pools that "
+             "contain it; p_vs_* = exact McNemar p-values.", ""]
     header = "| " + " | ".join(cols) + " |"
     lines += [header, "|" + "---|" * len(cols)]
     for _, r in t.iterrows():

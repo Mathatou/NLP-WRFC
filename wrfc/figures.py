@@ -5,6 +5,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from .config import ROOT  # noqa: E402
@@ -14,31 +15,46 @@ TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"
 STYLES = [dict(color="#257de0", marker="o"), dict(color="#f47230", marker="s"),
           dict(color="#00b894", marker="D")]
 
-POOLS = [("combined", "PUBHEALTH + web"), ("web", "Web only"), ("pubhealth", "PUBHEALTH only")]
-ROWS = [("baseline", "API snippets / lead¹"), ("random", "random (control)"), ("bm25", "BM25"),
+POOLS = [("combined", "PUBHEALTH + web"), ("web", "Web only"), ("pubhealth", "PUBHEALTH only"),
+         ("pubhealth_hard", "PUBHEALTH + distractors³"), ("combined_gold", "Gold + negatives⁴")]
+ROWS = [("no_evidence", "no evidence (control)"), ("baseline", "API snippets / lead¹"), ("random", "random (control)"), ("bm25", "BM25"),
         ("bm25_qe", "BM25 + query exp."), ("dense", "dense bi-encoder"),
         ("cross", "cross-encoder"), ("multihop", "multihop (BM25)²")]
 
 
 def _cond(method: str, pool: str) -> str:
+    if method == "no_evidence":
+        return "no_evidence"
     return "multihop:bm25" if method == "multihop" else f"{method}@{pool}"
 
 
-def comparison_figure(runs: list[tuple[str, Path]], out: Path) -> Path:
+def comparison_figure(runs: list[tuple[str, Path]], out: Path, ceiling: str | None = None) -> Path:
+    """ceiling: a pool whose panel is replaced by its best score (any condition), drawn per
+    verifier as a dotted reference line on every other panel."""
     data = [(label, pd.read_csv(d / "metrics.csv").set_index("condition")) for label, d in runs]
     n_rows, offs = len(ROWS), [(i - (len(data) - 1) / 2) * 0.22 for i in range(len(data))]
 
-    fig, axes = plt.subplots(1, 3, figsize=(13, 4.8), sharey=True)
-    for ax, (pool, title) in zip(axes, POOLS):
+    pools = [(p, t) for p, t in POOLS
+             if any(f"bm25@{p}" in m.index for _, m in data) and p != ceiling]
+    best = [m.loc[[c for c in m.index if c.endswith(f"@{ceiling}")], "accuracy"].max()
+            if ceiling else None for _, m in data]
+    fig, axes = plt.subplots(1, len(pools), figsize=(4.35 * len(pools), 5.2), sharey=True)
+    ctrl = [i for i, (m, _) in enumerate(ROWS) if m in ("no_evidence", "random")]
+    for ax, (pool, title) in zip(axes, pools):
         ax.axvspan(0, 1, ymin=0, ymax=0, alpha=0)  # keep limits stable
-        ax.axhspan(1 - 0.45, 1 + 0.45, color="#f4f4f4", zorder=0)  # random-control row
+        for i in ctrl:
+            ax.axhspan(i - 0.45, i + 0.45, color="#f4f4f4", zorder=0)  # control rows
         for (label, m), style, off in zip(data, STYLES, offs):
             ne = m.loc["no_evidence", "accuracy"]
             ax.axvline(ne, color=style["color"], lw=1, ls=(0, (4, 3)), zorder=1)
+            b = best[[lbl for lbl, _ in data].index(label)]
+            if b is not None and not np.isnan(b):
+                ax.axvline(b, color=style["color"], lw=1.6, ls=(0, (1, 1.6)), zorder=1)
             for r, (method, _) in enumerate(ROWS):
                 cond = _cond(method, pool)
                 y = r + off
-                if cond not in m.index or (method == "multihop" and pool != "combined"):
+                if cond not in m.index or (method == "multihop" and pool != "combined") \
+                        or (method == "baseline" and pool in ("pubhealth_hard", "combined_gold")):
                     continue
                 row = m.loc[cond]
                 ax.plot([row.ci95_low, row.ci95_high], [y, y], color=style["color"], lw=2,
@@ -47,6 +63,7 @@ def comparison_figure(runs: list[tuple[str, Path]], out: Path) -> Path:
                         markeredgecolor="white", markeredgewidth=1.5, **style)
         for r, (method, _) in enumerate(ROWS):
             if not any(_cond(method, pool) in m.index and (method != "multihop" or pool == "combined")
+                       and not (method == "baseline" and pool in ("pubhealth_hard", "combined_gold"))
                        for _, m in data):
                 ax.text(0.5, r, "n/a", color=TEXT2, fontsize=8, ha="center", va="center")
         ax.set_title(title, color=TEXT, fontsize=11, loc="left", pad=8)
@@ -67,6 +84,10 @@ def comparison_figure(runs: list[tuple[str, Path]], out: Path) -> Path:
                           label=lbl) for (lbl, _), st in zip(data, STYLES)]
     handles.append(plt.Line2D([], [], color=TEXT2, lw=1, ls=(0, (4, 3)),
                               label="no-evidence control (verifier's colour)"))
+    if ceiling:
+        name = dict(POOLS)[ceiling]
+        handles.append(plt.Line2D([], [], color=TEXT2, lw=1.6, ls=(0, (1, 1.6)),
+                                  label=f"best {name.replace(' ', '-')} score (verifier's colour)"))
     fig.legend(handles=handles, loc="upper left", ncol=len(handles), frameon=False, fontsize=9,
                bbox_to_anchor=(0.003, 0.895), labelcolor=TEXT, handletextpad=0.4,
                columnspacing=1.8)
@@ -74,11 +95,16 @@ def comparison_figure(runs: list[tuple[str, Path]], out: Path) -> Path:
                  ha="left", color=TEXT, fontsize=13, fontweight="bold")
     fig.text(0.01, 0.915,"100 PUBHEALTH health claims (25 per label) · dot = accuracy, "
              "line = 95% bootstrap CI · top-5 passages", ha="left", color=TEXT2, fontsize=9)
-    fig.text(0.01, 0.01, "¹ search-API snippets of the top-5 pages (web); first paragraphs of the "
+    fig.text(0.01, 0.035, "¹ search-API snippets of the top-5 pages (web); first paragraphs of the "
              "fact-check article (PUBHEALTH).   ² stage 1: PUBHEALTH passages; stage 2 (if the "
              "verifier finds them insufficient): new web search, re-ranked together.",
              ha="left", color=TEXT2, fontsize=8)
-    fig.tight_layout(rect=(0, 0.04, 1, 0.91))
+    if len(pools) > 3:
+        fig.text(0.01, 0.01, "³ the claim's own article + chunks of random other health articles, "
+                 "padded to the size of its web pool.   ⁴ one gold chunk (own-article chunk closest "
+                 "to the expert explanation) + the claim's web passages + other-article chunks.",
+                 ha="left", color=TEXT2, fontsize=8)
+    fig.tight_layout(rect=(0, 0.07, 1, 0.91))
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out, dpi=200, facecolor="white")
     fig.savefig(out.with_suffix(".pdf"), facecolor="white")
@@ -184,6 +210,113 @@ def error_figure(results_dir: Path, out: Path) -> Path:
     fig.text(0.01, 0.865, "gemma3:12b verifier, BM25 · mismatches sampled up to 7 per gold "
              "label · categories assigned by hand", ha="left", color=TEXT2, fontsize=9)
     fig.tight_layout(rect=(0, 0, 1, 0.80))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=200, facecolor="white")
+    fig.savefig(out.with_suffix(".pdf"), facecolor="white")
+    plt.close(fig)
+    return out
+
+
+def stats_figure(stats: dict, out: Path) -> Path:
+    """Pool sizes, passage length by source, label distribution."""
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.6),
+                             gridspec_kw={"width_ratios": [1.15, 1.15, 1]})
+    sizes = stats["sizes"]
+    names = [("pubhealth", "PUBHEALTH only"), ("web", "Web only"), ("combined", "PUBHEALTH + web"),
+             ("pubhealth_hard", "PUBHEALTH + distractors"), ("combined_gold", "Gold + negatives")]
+    ax = axes[0]
+    for i, (k, lbl) in enumerate(names):
+        v = sizes[k].to_numpy()
+        ax.scatter(v, [i] * len(v), s=10, color="#257de0", alpha=0.25, zorder=2, linewidths=0)
+        ax.plot([np.median(v)] * 2, [i - 0.3, i + 0.3], color=TEXT, lw=2, zorder=3)
+        ax.text(v.max() * 1.12, i, f"mean {v.mean():.0f}", va="center", fontsize=8.5, color=TEXT2)
+    ax.set_xscale("log")
+    ax.set_xticks([1, 3, 10, 30, 100, 300])
+    ax.set_xticklabels(["1", "3", "10", "30", "100", "300"])
+    ax.set_yticks(range(len(names)))
+    ax.set_yticklabels([l for _, l in names], color=TEXT, fontsize=9.5)
+    ax.set_ylim(len(names) - 0.5, -0.5)
+    ax.set_xlabel("passages per claim (log scale; bar = median)", color=TEXT2, fontsize=9)
+    ax.set_title("Pool size", loc="left", color=TEXT, fontsize=11, pad=8)
+    ax.grid(axis="x", color=GRID, lw=0.8, zorder=0)
+
+    ax = axes[1]
+    pt = stats["passages"]
+    groups = [("pubhealth", "PUBHEALTH", "#f47230"), ("web page", "web page", "#257de0"),
+              ("web snippet (page not fetched)", "web snippet", "#00b894")]
+    bins = np.arange(0, 160, 10)
+    for key, lbl, color in groups:
+        src = pt["source"].replace({"pubhealth (gold)": "pubhealth"})
+        w = pt.loc[src == key, "words"].to_numpy()
+        ax.hist(w, bins=bins, histtype="step", lw=2, color=color,
+                weights=np.full(len(w), 100 / max(len(w), 1)),
+                label=f"{lbl}: mean {w.mean():.0f} words (n = {len(w)})")
+    ax.set_xlabel("words per passage", color=TEXT2, fontsize=9)
+    ax.set_ylabel("% of passages of that source", color=TEXT2, fontsize=9)
+    ax.set_title("Passage length", loc="left", color=TEXT, fontsize=11, pad=8)
+    ax.legend(frameon=False, fontsize=8.5, loc="upper left", labelcolor=TEXT)
+    ax.grid(axis="y", color=GRID, lw=0.8, zorder=0)
+
+    ax = axes[2]
+    lab = stats["labels"]
+    share = lab / lab.sum() * 100
+    cols = [("health subset", "#8c8c8c"), ("our sample", "#257de0")]
+    x = np.arange(len(lab))
+    for i, (c, color) in enumerate(cols):
+        xs = x + (i - 0.5) * 0.38
+        ax.bar(xs, share[c], width=0.38, color=color, edgecolor="white", label=f"{c} (n = "
+               f"{int(lab[c].sum())})", zorder=2)
+        for xx, v in zip(xs, share[c]):
+            ax.text(xx, v + 1, f"{v:.0f}%", ha="center", fontsize=8, color=TEXT)
+    ax.set_xticks(x)
+    ax.set_xticklabels(lab.index, color=TEXT, fontsize=9.5)
+    ax.set_ylabel("% of claims", color=TEXT2, fontsize=9)
+    ax.set_title("Label distribution", loc="left", color=TEXT, fontsize=11, pad=8)
+    ax.legend(frameon=False, fontsize=8.5, labelcolor=TEXT)
+    ax.grid(axis="y", color=GRID, lw=0.8, zorder=0)
+    for a in axes:
+        _style_axis(a)
+    fig.suptitle("Dataset statistics", x=0.01, y=0.985, ha="left", color=TEXT, fontsize=13,
+                 fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=200, facecolor="white")
+    fig.savefig(out.with_suffix(".pdf"), facecolor="white")
+    plt.close(fig)
+    return out
+
+
+def latency_figure(tbl: pd.DataFrame, verifier_s: float | None, out: Path) -> Path:
+    """Median ranking time per method (log scale). The snippet baseline does no ranking and
+    is left out; near-zero times are drawn at a 0.01 ms floor and labelled "< 0.1 ms"."""
+    labels = dict(ROWS)
+    t = tbl.drop(index="baseline", errors="ignore").sort_values("median_ms")
+    floor = 0.01
+    fig, ax = plt.subplots(figsize=(8, 3.2))
+    y = np.arange(len(t))
+    ax.barh(y, t["median_ms"].clip(lower=floor), color="#257de0", height=0.6, zorder=2)
+    for yy, (m, r) in zip(y, t.iterrows()):
+        ms = r.median_ms
+        lab = "< 0.1 ms" if ms < 0.1 else f"{ms:,.0f} ms" if ms >= 100 else f"{ms:.1f} ms"
+        ax.text(max(ms, floor) * 1.25, yy, lab, va="center", fontsize=9, color=TEXT, zorder=3,
+                bbox=dict(facecolor="white", edgecolor="none", pad=1.5))
+    ax.set_xscale("log")
+    ax.set_xlim(floor / 2, 1e5)
+    ax.set_ylim(-0.6, len(t) - 0.4 + (0.8 if verifier_s else 0))
+    if verifier_s:
+        ax.axvline(verifier_s * 1000, color="#f47230", lw=1.5, ls=(0, (4, 3)), zorder=1)
+        ax.text(verifier_s * 1000 * 0.6, len(t) - 0.1, f"one verifier call ≈ {verifier_s:.1f} s",
+                ha="right", va="center", fontsize=9, color="#c4501a")
+    ax.set_yticks(y)
+    ax.set_yticklabels([labels.get(m, m).replace("¹", "") for m in t.index], color=TEXT,
+                       fontsize=9.5)
+    ax.set_xlabel("median ranking time per claim (ms, log scale, CPU, ~102 passages)",
+                  color=TEXT2, fontsize=9)
+    ax.grid(axis="x", color=GRID, lw=0.8, zorder=0)
+    _style_axis(ax)
+    fig.suptitle("Ranking latency on the web pool", x=0.01, y=0.98, ha="left", color=TEXT,
+                 fontsize=12, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out, dpi=200, facecolor="white")
     fig.savefig(out.with_suffix(".pdf"), facecolor="white")

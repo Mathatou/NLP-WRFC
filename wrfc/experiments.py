@@ -1,5 +1,6 @@
 """Run every (ranking method x evidence pool) condition through the fixed verifier."""
 import json
+import time
 
 from tqdm import tqdm
 
@@ -11,6 +12,8 @@ from .verifier import verify_detail
 
 RUN_DIR = RESULTS_DIR / "runs"
 POOLS = ["combined", "web", "pubhealth"]
+# Controlled pools (gold paragraph among negatives): no search-API snippets there, so no baseline.
+CONTROLLED_POOLS = ["pubhealth_hard", "combined_gold"]
 METHODS = ["random", "baseline", "bm25", "bm25_qe", "dense", "cross"]
 NEURAL_AND_LEXICAL = ["bm25", "bm25_qe", "dense", "cross"]
 
@@ -22,6 +25,8 @@ def default_conditions() -> list[tuple[str, str | None]]:
             if m == "baseline" and pool == "combined":
                 continue  # API snippets are web-only: identical to baseline@web
             conds.append((m, pool))
+    for pool in CONTROLLED_POOLS:
+        conds += [(m, pool) for m in METHODS if m != "baseline"]
     return conds
 
 
@@ -37,6 +42,7 @@ def run_condition(df, method: str, pool_name: str | None, k: int = TOP_K) -> lis
     name = cond_name(method, pool_name)
     records = []
     for _, row in tqdm(df.iterrows(), total=len(df), desc=name, leave=False):
+        t0 = time.perf_counter()
         if method == "none":
             evidence = []
         else:
@@ -45,10 +51,13 @@ def run_condition(df, method: str, pool_name: str | None, k: int = TOP_K) -> lis
             evidence = RANKERS[method](row["claim"], passages, k, claim_id=row["claim_id"],
                                        queries=pool["queries"], snippets=pool["snippets"],
                                        pool_name=pool_name) if passages else []
+        t1 = time.perf_counter()
         v = verify_detail(row["claim"], evidence)
+        t2 = time.perf_counter()
         records.append({"condition": name, "method": method, "pool": pool_name,
                         "claim_id": row["claim_id"], "gold": row["label"],
                         "pred": v["label"], "rationale": v["rationale"],
+                        "t_rank": round(t1 - t0, 4), "t_verify": round(t2 - t1, 3),
                         "evidence": [_slim(p) for p in evidence]})
     save_run(name, records)
     return records

@@ -6,6 +6,9 @@ Stages (each is cached, so re-running is cheap and does not re-spend Serper cred
   python main.py run               # all ranking methods x pools + controls + multihop -> verifier
   python main.py evaluate          # metrics.csv, summary.md, confusion matrices
   python main.py errors            # stratified mismatch sample for manual error analysis
+  python main.py stats             # pool sizes, passage lengths, label distribution
+  python main.py latency           # ranking time per method (web pool)
+  python main.py figure            # all figures -> figures/
   python main.py all               # everything above
 Use --limit N on pools/run/all for a quick smoke test on N claims per label.
 """
@@ -29,11 +32,12 @@ def cmd_sample(args):
 
 
 def cmd_pools(args):
-    from wrfc.pools import build_pool
+    from wrfc.pools import build_extra, build_pool
     df = _subset(load_sample(), args.limit)
     stats = []
     for _, row in tqdm(df.iterrows(), total=len(df), desc="pools"):
         p = build_pool(row, refresh=args.refresh)
+        build_extra(row, p, refresh=args.refresh)
         stats.append({"pubhealth": len(p["pubhealth"]), "web": len(p["web"]),
                       "pages": len({x["url"] for x in p["web"]})})
     print(pd.DataFrame(stats).describe().loc[["mean", "min", "max"]].round(1).to_string())
@@ -80,6 +84,17 @@ def cmd_errors_summary(args):
     print(out.read_text())
 
 
+def cmd_stats(args):
+    from wrfc.stats import dataset_stats
+    print(dataset_stats()["md"].read_text())
+
+
+def cmd_latency(args):
+    from wrfc.latency import measure
+    measure(args.pool)
+    print((config.RESULTS_DIR / "latency.md").read_text())
+
+
 def cmd_figure(args):
     from wrfc.figures import comparison_figure, default_runs
     from wrfc.figures import error_figure, per_label_figure
@@ -94,6 +109,15 @@ def cmd_figure(args):
     err_dir = config.ROOT / "results_gemma3_12b"
     if (err_dir / "error_analysis_bm25__web.csv").exists():
         outs.append(error_figure(err_dir, figs / "error_categories.png"))
+    from wrfc.figures import latency_figure, stats_figure
+    from wrfc.stats import dataset_stats
+    outs.append(stats_figure(dataset_stats(), figs / "dataset_stats.png"))
+    lat = config.RESULTS_DIR / "latency.csv"
+    if lat.exists():
+        runs = pd.read_csv(config.RESULTS_DIR / "predictions.csv")
+        v = runs["t_verify"][runs["t_verify"] > 0.2] if "t_verify" in runs else pd.Series()
+        outs.append(latency_figure(pd.read_csv(lat, index_col="method"),
+                                   v.median() if len(v) else None, figs / "latency.png"))
     for out in outs:
         print(f"-> {out} (+ .pdf)")
 
@@ -115,6 +139,9 @@ def main():
         p.add_argument("--condition"); p.add_argument("--n", type=int, default=30)
     sub.add_parser("evaluate")
     sub.add_parser("figure")
+    sub.add_parser("stats", help="pool sizes, passage lengths, label distribution")
+    lt = sub.add_parser("latency", help="ranking time per method on one pool")
+    lt.add_argument("--pool", default="web")
     sub.add_parser("errors-summary", help="summarise hand-filled manual_category columns")
     e = sub.add_parser("errors"); e.add_argument("--condition"); e.add_argument("--n", type=int, default=30)
     args = ap.parse_args()
@@ -126,7 +153,8 @@ def main():
     else:
         {"sample": cmd_sample, "pools": cmd_pools, "run": cmd_run,
          "evaluate": cmd_evaluate, "errors": cmd_errors,
-         "figure": cmd_figure, "errors-summary": cmd_errors_summary}[args.cmd](args)
+         "figure": cmd_figure, "errors-summary": cmd_errors_summary,
+         "stats": cmd_stats, "latency": cmd_latency}[args.cmd](args)
 
 
 if __name__ == "__main__":
