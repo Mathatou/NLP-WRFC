@@ -16,6 +16,7 @@
 \usepackage{amsmath}
 \usepackage{tikz}
 \usetikzlibrary{shapes,arrows,positioning}
+\newcommand{\chk}{{\color{red}[check]}} % TODO remove once verified
 
 \setbeamertemplate{bibliography entry title}{}
 \setbeamertemplate{bibliography entry author}{}
@@ -126,11 +127,15 @@ Cross-enc.  & 47 / 64 & 45 / 54 \\
 \vspace{0.4em}
 Accuracy in \%. BM25 finds the gold paragraph most often (73\,\%).
 \end{block}
-\begin{block}{Limitations}
+
+\begin{block}{Use of generative AI}
+\footnotesize
+Claude (Anthropic), via Claude Code.
 \begin{itemize}
-\item 100 claims: CI $\pm$10 points.
-\item The article is the fact-check itself: an upper bound.
-\item 44\,\% of pages blocked: snippets only.
+\item \textbf{Us}: research question, data cleaning, first search code, running experiments\,\chk.
+\item \textbf{AI, reviewed by us}: most pipeline code, statistics, figures.
+\item \textbf{Analysis}: AI drafted tests and interpretations; we checked them\,\chk.
+\item \textbf{Poster, report}: AI drafts, corrected by us. No AI images.
 \end{itemize}
 \end{block}
 \end{column}
@@ -143,6 +148,8 @@ Accuracy in \%. BM25 finds the gold paragraph most often (73\,\%).
 \raggedright
 Neural rankers take as long as a verifier call; BM25 takes 6\,ms.
 \end{block}
+
+
 \end{column}
 
 \begin{column}{.31\linewidth}
@@ -150,9 +157,19 @@ Neural rankers take as long as a verifier call; BM25 takes 6\,ms.
 \begin{itemize}
 \item \textbf{Source matters most}: one fact-check paragraph beats 100 web passages.
 \item \textbf{Rank, but simply}: BM25 is as accurate as neural rankers and far cheaper.
-\item \textbf{The verifier is the next limit.}
+\item \textbf{The verifier is the bottleneck}: a 12B model is 14--17 points more accurate than a 4B model on the hard pool.
+\item \textbf{Multihop reasoning doesn't help}: the verifier sees the claim and evidence together.
 \end{itemize}
 \end{block}
+
+\begin{block}{Limitations}
+\begin{itemize}
+\item 100 claims: CI $\pm$10 points.
+\item The article is the fact-check itself: an upper bound.
+\item 44\,\% of pages blocked: snippets only.
+\end{itemize}
+\end{block}
+
 
 \end{column}
 
