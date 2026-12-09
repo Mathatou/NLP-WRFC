@@ -22,16 +22,22 @@ from wrfc.data import load_sample, sample_health_claims
 
 
 def _subset(df: pd.DataFrame, limit: int | None) -> pd.DataFrame:
+    """First `limit` claims of each label (all claims if limit is None)."""
     return df if not limit else df.groupby("label", group_keys=False).head(limit)
 
 
+# One function per command. Imports are inside the functions so that a command only loads the
+# libraries it needs (e.g. `sample` does not load the neural models).
+
 def cmd_sample(args):
+    """Draw (or reload) the 100-claim sample."""
     df = sample_health_claims() if args.resample or not config.SAMPLE_PATH.exists() else load_sample()
     print(df["label"].value_counts().to_string())
     print(f"-> {config.SAMPLE_PATH}")
 
 
 def cmd_pools(args):
+    """Build the evidence pools of every claim, including the controlled pools."""
     from wrfc.pools import build_extra, build_pool
     df = _subset(load_sample(), args.limit)
     stats = []
@@ -44,6 +50,7 @@ def cmd_pools(args):
 
 
 def cmd_run(args):
+    """Run every condition (or the --conditions subset) through the verifier, then multihop."""
     from wrfc.experiments import (best_method, default_conditions, load_runs, run_condition,
                                   run_multihop_condition)
     df = _subset(load_sample(), args.limit)
@@ -58,18 +65,21 @@ def cmd_run(args):
         run_condition(df, method, pool, k=args.k)
     if args.skip_multihop:
         return
+    # Multihop uses the ranker given with --multihop-method, or the best one on the combined pool.
     mh = args.multihop_method or best_method(load_runs())
     print(f"multihop with ranker: {mh}")
     run_multihop_condition(df, mh, k=args.k)
 
 
 def cmd_evaluate(args):
+    """Score every saved run: metrics.csv, summary.md, confusion matrices."""
     from wrfc.evaluate import evaluate
     evaluate()
     print((config.RESULTS_DIR / "summary.md").read_text())
 
 
 def cmd_errors(args):
+    """Export a sample of wrong predictions of one condition for manual error analysis."""
     from wrfc.error_analysis import export_errors
     from wrfc.experiments import best_method, load_runs
     cond = args.condition or f"{best_method(load_runs())}@combined"
@@ -79,27 +89,32 @@ def cmd_errors(args):
 
 
 def cmd_errors_summary(args):
+    """Count the hand-filled error categories."""
     from wrfc.error_analysis import summarize_manual
     out = summarize_manual()
     print(out.read_text())
 
 
 def cmd_stats(args):
+    """Dataset statistics: pool sizes, passage lengths, label distribution."""
     from wrfc.stats import dataset_stats
     print(dataset_stats()["md"].read_text())
 
 
 def cmd_latency(args):
+    """Time each ranking method on one pool (web by default)."""
     from wrfc.latency import measure
     measure(args.pool)
     print((config.RESULTS_DIR / "latency.md").read_text())
 
 
 def cmd_figure(args):
+    """Draw every figure into figures/ (PNG + PDF), skipping those whose inputs do not exist yet."""
     from wrfc.figures import comparison_figure, default_runs
     from wrfc.figures import error_figure, per_label_figure
     figs = config.ROOT / "figures"
     outs = [comparison_figure(default_runs(), figs / "verifier_comparison.png")]
+    # Per-label figure: the three verifier versions (v1 prompt, v2 prompt, 12B model).
     versions = [("gemma3:4b v1 (label only)", config.ROOT / "results_v1_label_only", "#00b894"),
                 ("gemma3:4b v2 (rationale first)", config.ROOT / "results", "#f47230"),
                 ("gemma3:12b (v2 prompt)", config.ROOT / "results_gemma3_12b", "#257de0")]
@@ -123,6 +138,7 @@ def cmd_figure(args):
 
 
 def main():
+    """Parse the command line and dispatch to the cmd_* function of the chosen command."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("sample"); s.add_argument("--resample", action="store_true")
@@ -146,7 +162,7 @@ def main():
     e = sub.add_parser("errors"); e.add_argument("--condition"); e.add_argument("--n", type=int, default=30)
     args = ap.parse_args()
 
-    if args.cmd == "all":
+    if args.cmd == "all":  # the whole pipeline, in order
         args.resample = False
         for f in (cmd_sample, cmd_pools, cmd_run, cmd_evaluate, cmd_errors):
             f(args)

@@ -1,4 +1,11 @@
-"""Verifiability rate per condition, per-label breakdown, CIs, paired tests, retrieval-quality proxy."""
+"""Verifiability rate per condition, per-label breakdown, CIs, paired tests, retrieval-quality proxy.
+
+Reads every run file written by experiments.py and writes, in RESULTS_DIR:
+  metrics.csv      one row per condition with all the numbers below
+  summary.md       the same as a readable table
+  predictions.csv  one row per (condition, claim): gold, predicted label, rationale, timings
+  confusion/       one gold x predicted confusion matrix per condition
+"""
 import numpy as np
 import pandas as pd
 from scipy.stats import binomtest
@@ -11,6 +18,12 @@ from .rankers import embed
 
 
 def bootstrap_ci(correct: np.ndarray, n_boot: int = 2000, seed: int = SEED) -> tuple[float, float]:
+    """95 % bootstrap confidence interval of the accuracy.
+
+    `correct` holds one boolean per claim. We redraw 100 claims with replacement 2,000 times,
+    compute the accuracy of each redraw, and keep the 2.5th and 97.5th percentiles. The interval
+    shows how much the accuracy could move with another sample of the same size.
+    """
     rng = np.random.default_rng(seed)
     idx = rng.integers(0, len(correct), size=(n_boot, len(correct)))
     means = correct[idx].mean(axis=1)
@@ -18,7 +31,14 @@ def bootstrap_ci(correct: np.ndarray, n_boot: int = 2000, seed: int = SEED) -> t
 
 
 def mcnemar_p(a: np.ndarray, b: np.ndarray) -> float:
-    """Exact McNemar test on paired correctness vectors."""
+    """Exact McNemar test on paired correctness vectors.
+
+    a[i], b[i]: whether conditions A and B got claim i right. Claims both got right (or both
+    wrong) say nothing about which is better, so only disagreements are counted:
+    n01 = claims only B got right, n10 = claims only A got right. If A and B were equally good,
+    each disagreement would be a coin flip; the p-value is the probability of a split at least
+    this uneven under that assumption (two-sided binomial test with p = 0.5).
+    """
     n01, n10 = int(((~a) & b).sum()), int((a & ~b).sum())
     return 1.0 if n01 + n10 == 0 else float(binomtest(n01, n01 + n10, 0.5).pvalue)
 
@@ -27,6 +47,7 @@ def explanation_similarity(runs: pd.DataFrame) -> pd.Series:
     """Max cosine similarity between the gold journalist explanation and any top-k passage.
     A gold-free retrieval quality proxy: low values = evidence unrelated to the actual verdict reasoning."""
     sample = load_sample().set_index("claim_id")
+    # Embed each distinct text once (the same passage appears in many conditions).
     expl = sample["explanation"].fillna("").astype(str)
     expl_emb = dict(zip(expl.index, embed(expl.tolist())))
     texts = sorted({p["text"] for ev in runs["evidence"] for p in ev})
@@ -41,6 +62,7 @@ def explanation_similarity(runs: pd.DataFrame) -> pd.Series:
     return pd.Series(sims, index=runs.index)
 
 
+# Pools that contain the claim's own article passages, hence possibly its gold paragraph.
 GOLD_POOLS = {"pubhealth", "combined", "pubhealth_hard", "combined_gold", "multihop"}
 
 
@@ -57,14 +79,17 @@ def gold_in_topk(runs: pd.DataFrame) -> pd.Series:
         if pool not in GOLD_POOLS or g is None:
             out.append(np.nan)
         else:
+            # Match on pid *and* source: "pub-2" only identifies a passage of the claim's own article.
             out.append(float(any(p.get("pid") == g and p.get("source") == "pubhealth" for p in ev)))
     return pd.Series(out, index=runs.index)
 
 
 def evaluate() -> pd.DataFrame:
+    """Compute the metrics of every condition, write the output files, return metrics.csv's table."""
     runs = pd.DataFrame(load_runs())
     if runs.empty:
         raise SystemExit("No runs found: run `python main.py run` first.")
+    # One row per (condition, claim). "correct" is what accuracy averages.
     runs["correct"] = runs["pred"] == runs["gold"]
     runs["expl_sim"] = explanation_similarity(runs)
     runs["gold_in_topk"] = gold_in_topk(runs)
@@ -76,6 +101,8 @@ def evaluate() -> pd.DataFrame:
     for cond, g in runs.groupby("condition", sort=False):
         c = g["correct"].to_numpy()
         lo, hi = bootstrap_ci(c)
+        # accuracy = share of claims labelled correctly (the "verifiability rate").
+        # macro_f1 = mean of the per-label F1 scores: low if the verifier over-uses one label.
         row = {"condition": cond, "method": g["method"].iloc[0], "pool": g["pool"].iloc[0],
                "n": len(g), "accuracy": c.mean(), "ci95_low": lo, "ci95_high": hi,
                "macro_f1": f1_score(g["gold"], g["pred"], labels=LABELS, average="macro",
@@ -83,11 +110,14 @@ def evaluate() -> pd.DataFrame:
                "invalid": int((g["pred"] == "invalid").sum()),
                "expl_sim": g["expl_sim"].mean(),
                "gold_recall": g["gold_in_topk"].mean()}
+        # acc_<label>: accuracy on the claims whose gold label is <label> (25 claims each).
         for lab in LABELS:
             m = g["gold"] == lab
             row[f"acc_{lab}"] = g.loc[m, "correct"].mean() if m.any() else np.nan
+        # pred_share_<label>: how often the verifier answered <label>, whatever the gold label.
         for lab in LABELS:
             row[f"pred_share_{lab}"] = (g["pred"] == lab).mean()
+        # Paired tests against the two controls, on the claims both conditions share.
         cur = g.set_index("claim_id")["correct"]
         for ref_name, ref in [("no_evidence", "no_evidence"),
                               ("random", f"random@{row['pool']}")]:
@@ -95,7 +125,7 @@ def evaluate() -> pd.DataFrame:
                 common = cur.index.intersection(by_cond[ref].index)
                 row[f"p_vs_{ref_name}"] = mcnemar_p(by_cond[ref][common].to_numpy(),
                                                      cur[common].to_numpy())
-        if "sufficient_hop1" in g:
+        if "sufficient_hop1" in g:  # multihop only: share of claims that needed the web hop
             row["hop2_rate"] = 1 - g["sufficient_hop1"].astype(float).mean()
         rows.append(row)
     metrics = pd.DataFrame(rows).sort_values(["pool", "accuracy"], ascending=[True, False],
@@ -116,6 +146,7 @@ def evaluate() -> pd.DataFrame:
 
 
 def write_summary(metrics: pd.DataFrame):
+    """Write summary.md: the main columns of metrics.csv as a Markdown table."""
     cols = ["condition", "n", "accuracy", "ci95_low", "ci95_high", "macro_f1",
             *[f"acc_{l}" for l in LABELS], "expl_sim", "gold_recall", "p_vs_no_evidence", "p_vs_random"]
     if "hop2_rate" in metrics:

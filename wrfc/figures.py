@@ -1,39 +1,55 @@
-"""Comparison figure: verifiability rate per (pool x method) for several verifiers."""
+"""All result figures (PNG + PDF), drawn from the metrics.csv files written by evaluate.py.
+
+  comparison_figure  accuracy and 95 % CI per (pool x method), one panel per pool, one colour per
+                     verifier; the main figure of the report and poster
+  per_label_figure   accuracy per gold label with BM25, one bar per verifier version
+  error_figure       hand-labelled error categories, as stacked bars
+  stats_figure       pool sizes, passage lengths, label distribution
+  latency_figure     median ranking time per method on a log scale
+"""
 from pathlib import Path
 
 import matplotlib
 
-matplotlib.use("Agg")
+matplotlib.use("Agg")  # draw to files only, no window (works without a display)
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from .config import ROOT  # noqa: E402
 
-TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"
+TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"  # main text, secondary text, grid colours
 # validated categorical slots 1-2 (blue, orange); marker shape is the secondary encoding
 STYLES = [dict(color="#257de0", marker="o"), dict(color="#f47230", marker="s"),
           dict(color="#00b894", marker="D")]
 
+# (pool name in the run files, panel title), in panel order.
 POOLS = [("combined", "PUBHEALTH + web"), ("web", "Web only"), ("pubhealth", "PUBHEALTH only"),
          ("pubhealth_hard", "PUBHEALTH + distractors³"), ("combined_gold", "Gold + negatives⁴")]
+# (method, row label), top to bottom. The superscripts refer to the footnotes drawn under the figure.
 ROWS = [("no_evidence", "no evidence (control)"), ("baseline", "API snippets / lead¹"), ("random", "random (control)"), ("bm25", "BM25"),
         ("bm25_qe", "BM25 + query exp."), ("dense", "dense bi-encoder"),
         ("cross", "cross-encoder"), ("multihop", "multihop (BM25)²")]
 
 
 def _cond(method: str, pool: str) -> str:
+    """Condition name of a (row, panel) cell; no_evidence and multihop do not depend on the pool."""
     if method == "no_evidence":
         return "no_evidence"
     return "multihop:bm25" if method == "multihop" else f"{method}@{pool}"
 
 
 def comparison_figure(runs: list[tuple[str, Path]], out: Path, ceiling: str | None = None) -> Path:
-    """ceiling: a pool whose panel is replaced by its best score (any condition), drawn per
+    """Draw the main comparison figure.
+
+    runs: (legend label, results folder) per verifier.
+    ceiling: a pool whose panel is replaced by its best score (any condition), drawn per
     verifier as a dotted reference line on every other panel."""
     data = [(label, pd.read_csv(d / "metrics.csv").set_index("condition")) for label, d in runs]
+    # Each verifier is drawn slightly above/below the row centre so their dots do not overlap.
     n_rows, offs = len(ROWS), [(i - (len(data) - 1) / 2) * 0.22 for i in range(len(data))]
 
+    # Only pools that were actually run (and not the ceiling pool) get a panel.
     pools = [(p, t) for p, t in POOLS
              if any(f"bm25@{p}" in m.index for _, m in data) and p != ceiling]
     best = [m.loc[[c for c in m.index if c.endswith(f"@{ceiling}")], "accuracy"].max()
@@ -53,6 +69,7 @@ def comparison_figure(runs: list[tuple[str, Path]], out: Path, ceiling: str | No
             for r, (method, _) in enumerate(ROWS):
                 cond = _cond(method, pool)
                 y = r + off
+                # Skip cells that do not exist: multihop has one panel, no baseline on controlled pools.
                 if cond not in m.index or (method == "multihop" and pool != "combined") \
                         or (method == "baseline" and pool in ("pubhealth_hard", "combined_gold")):
                     continue
@@ -113,12 +130,14 @@ def comparison_figure(runs: list[tuple[str, Path]], out: Path, ceiling: str | No
 
 
 def default_runs() -> list[tuple[str, Path]]:
+    """The verifiers whose results exist: 12B first, then 4B."""
     cands = [("gemma3:12b verifier", ROOT / "results_gemma3_12b"),
              ("gemma3:4b verifier", ROOT / "results")]
     return [(lbl, d) for lbl, d in cands if (d / "metrics.csv").exists()]
 
 
 def _style_axis(ax):
+    """Minimal axis style: no frame, no tick marks, grey tick labels."""
     for s in ax.spines.values():
         s.set_visible(False)
     ax.tick_params(length=0, colors=TEXT2, labelsize=9)
@@ -165,6 +184,7 @@ def per_label_figure(runs: list[tuple[str, Path, str]], out: Path) -> Path:
     return out
 
 
+# (category in manual_category, legend label, colour), in stacking order.
 ERROR_CATS = [("retrieval", "retrieval: fact not in top 5", "#257de0"),
               ("verifier", "verifier: fact present, misjudged", "#f47230"),
               ("stale", "stale: evidence from another period", "#00b894"),

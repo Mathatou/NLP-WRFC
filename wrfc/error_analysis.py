@@ -6,6 +6,10 @@ dated evidence), plus two objective signals to help the manual pass:
   - expl_sim                   : max cosine(gold explanation, top-k evidence); low = retrieval miss
   - evidence_years_after_claim : median offset of dated web evidence vs. the claim's date
 The final decision goes in `manual_category`.
+
+Workflow: `python main.py errors --condition bm25@web` writes error_analysis_<condition>.csv/.md;
+a human fills the manual_category column of the CSV; `python main.py errors-summary` counts the
+categories and compares them with the LLM's suggestions.
 """
 import json
 
@@ -20,6 +24,7 @@ from .llm import chat_json
 from .verifier import format_evidence
 
 CATEGORIES = ["retrieval", "verifier", "stale"]
+# The LLM's suggestion: one category and a one-sentence reason.
 TRIAGE_SCHEMA = {
     "type": "object",
     "properties": {"category": {"type": "string", "enum": CATEGORIES}, "reason": {"type": "string"}},
@@ -28,6 +33,8 @@ TRIAGE_SCHEMA = {
 
 
 def triage(claim, claim_date, gold, pred, explanation, evidence) -> dict:
+    """Ask the LLM to suggest the main cause of one wrong prediction. Only a suggestion: the LLM
+    sees the gold explanation and the evidence, but the final category is decided by hand."""
     prompt = (
         f"A fact-checking system judged the claim below as \"{pred}\" but the correct label is "
         f"\"{gold}\".\n\nClaim (published {claim_date}): \"{claim}\"\n"
@@ -44,6 +51,11 @@ def triage(claim, claim_date, gold, pred, explanation, evidence) -> dict:
 
 
 def _years_gap(claim_date, evidence) -> float | None:
+    """Median number of years between the claim's date and the dates of the web evidence.
+
+    Positive = the evidence is newer than the claim. A large gap hints at stale evidence.
+    PUBHEALTH passages and undated passages are ignored; None if nothing is dated.
+    """
     cd = pd.to_datetime(claim_date, errors="coerce")
     if pd.isna(cd):
         return None
@@ -58,15 +70,18 @@ def _years_gap(claim_date, evidence) -> float | None:
 
 
 def export_errors(condition: str, n: int = 30) -> pd.DataFrame:
+    """Sample up to `n` wrong predictions of `condition` (about the same number per gold label),
+    add the LLM suggestion and the objective signals, and write them as CSV and Markdown."""
     runs = pd.DataFrame(load_runs())
     g = runs[runs["condition"] == condition].copy()
     if g.empty:
         raise SystemExit(f"Unknown condition {condition!r}. Available: {sorted(runs.condition.unique())}")
     g["expl_sim"] = explanation_similarity(g.reset_index(drop=True)).to_numpy()
-    low = g["expl_sim"].quantile(1 / 3)
+    low = g["expl_sim"].quantile(1 / 3)  # bottom third of expl_sim in this condition = "low"
     noev = runs[runs["condition"] == "no_evidence"].set_index("claim_id")["pred"]
     sample = load_sample().set_index("claim_id")
 
+    # Stratify by gold label so that every label's errors are represented.
     wrong = g[g["pred"] != g["gold"]]
     per_label = max(1, n // max(1, wrong["gold"].nunique()))
     picked = pd.concat([d.sample(min(len(d), per_label), random_state=SEED)
@@ -85,7 +100,7 @@ def export_errors(condition: str, n: int = 30) -> pd.DataFrame:
             "expl_sim": round(r["expl_sim"], 3), "evidence_years_after_claim": None if gap is None else round(gap, 1),
             "low_expl_sim": bool(r["expl_sim"] < low),
             "suggested_category": tri.get("category"), "suggested_reason": tri.get("reason"),
-            "manual_category": "",
+            "manual_category": "",  # to be filled by hand
             "gold_explanation": s["explanation"],
             "evidence": json.dumps([{k: p.get(k) for k in ("source", "domain", "date", "text")}
                                     for p in r["evidence"]], ensure_ascii=False),
@@ -112,6 +127,7 @@ def export_errors(condition: str, n: int = 30) -> pd.DataFrame:
 
 
 def _md_table(df: pd.DataFrame) -> list[str]:
+    """A DataFrame as Markdown table lines (index as first column)."""
     cols = [df.index.name or ""] + [str(c) for c in df.columns]
     lines = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
     for idx, row in df.iterrows():
@@ -133,6 +149,7 @@ def summarize_manual(results_dir=None) -> str:
     e["manual"] = e["manual_category"].fillna("").astype(str).str.strip().str.lower()
     missing = (e["manual"] == "").sum()
     e = e[e["manual"] != ""]
+    # True when the no-evidence run was right: the retrieved evidence made the verifier worse.
     e["noev_correct"] = e["pred_no_evidence"] == e["gold"]
 
     md = [f"# Manual error analysis ({rdir.name})", "",
@@ -162,6 +179,7 @@ def summarize_manual(results_dir=None) -> str:
            "the retrieved evidence made the verifier worse.", ""]
     md += _md_table(sig)
 
+    # How often the LLM's suggested category matches the human one.
     agree = e.groupby("condition").apply(
         lambda g: (g["manual"] == g["suggested_category"]).mean(), include_groups=False).round(2)
     sugg = e.groupby("condition")["suggested_category"].agg(lambda s: s.value_counts().to_dict())

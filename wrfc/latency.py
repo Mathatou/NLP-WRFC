@@ -1,4 +1,9 @@
-"""Latency per ranking method on one pool, plus the verifier's own latency from the run logs."""
+"""Latency per ranking method on one pool, plus the verifier's own latency from the run logs.
+
+Answers "what does each ranker cost?": every method ranks the same pool of every claim, the time
+is measured 3 times and the median kept. The verifier's time is read from the run files
+(t_verify), so ranking cost can be compared with the cost of one LLM call.
+"""
 import time
 
 import numpy as np
@@ -14,6 +19,7 @@ METHODS = ["random", "baseline", "bm25", "bm25_qe", "dense", "cross"]
 
 
 def measure(pool_name: str = "web", repeats: int = 3) -> pd.DataFrame:
+    """Time every method on `pool_name` for every claim; write latency.md / .csv; return the summary."""
     sample = load_sample()
     pools = [(r["claim"], load_pool(r["claim_id"])) for _, r in sample.iterrows()]
     rows = []
@@ -30,6 +36,7 @@ def measure(pool_name: str = "web", repeats: int = 3) -> pd.DataFrame:
                 rank(claim, ps, TOP_K, claim_id=pool["claim_id"], queries=pool["queries"],
                      snippets=pool["snippets"], pool_name=pool_name)
                 ts.append(time.perf_counter() - t0)
+            # Median of the repeats: robust to a one-off slowdown (e.g. garbage collection).
             rows.append({"method": m, "claim_id": pool["claim_id"], "n_passages": len(ps),
                          "ms": 1000 * float(np.median(ts))})
     df = pd.DataFrame(rows)
@@ -49,6 +56,7 @@ def measure(pool_name: str = "web", repeats: int = 3) -> pd.DataFrame:
     if len(ver):
         md += ["", f"Verifier (one LLM call, uncached, n = {len(ver)}): mean {ver.mean():.2f} s, "
                f"median {ver.median():.2f} s."]
+        # Methods whose median ranking time exceeds 10 % of one verifier call.
         slow = [m for m, r in tbl.iterrows() if r.median_ms / 1000 > 0.1 * ver.median()]
         md += ["", "Ranking is negligible next to the verifier except for "
                + ", ".join(slow) + ", which embed or score every passage at query time."
