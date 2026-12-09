@@ -29,7 +29,7 @@
 
 % [short author] is printed under the names in typewriter font (e.g. your FIT logins).
 \author[]{Mathias Aubry, Hadrien Chenal \quad{\normalfont(mentor: Lucia Makaiova)}}
-\title{Does web evidence help a LLM fact-check health claims?}
+\title{Does web evidence help an LLM fact-check health claims?}
 \institute{Faculty of Information Technology, Brno University of Technology \,$\cdot$\, ZPJa project \,$\cdot$\, December 2026}
 
 \begin{document}
@@ -51,16 +51,16 @@
 \begin{block}{Pipeline}
 \centering
 \begin{tikzpicture}[
-    node distance=0.35cm,
+    node distance=0.18cm,
     box/.style={draw=fitblue, very thick, rounded corners=4pt, fill=white,
-                 text width=0.84\linewidth, align=left, inner sep=7pt},
+                 text width=0.84\linewidth, align=left, inner sep=4pt},
     lastbox/.style={box, fill=fitblue!15},
     arr/.style={->, >=stealth, very thick, fitblue}]
   \node[box] (q) {\textbf{1 Query}: the LLM writes 3 search queries};
   \node[box, below=of q] (s) {\textbf{2 Search}: fact-checking sites excluded};
   \node[box, below=of s] (c) {\textbf{3 Chunk}: 10 pages $\to$ 150-word passages};
-  \node[box, below=of c] (p) {\textbf{4 Pool}: web, fact-check article, or both};
-  \node[box, below=of p] (r) {\textbf{5 Rank}: BM25, dense, cross-encoder};
+  \node[box, below=of c] (p) {\textbf{4 Pool}: PUBHEALTH, WEB, or both (see below)};
+  \node[box, below=of p] (r) {\textbf{5 Rank}: BM25, dense bi-encoder, cross-encoder};
   \node[lastbox, below=of r] (v) {\textbf{6 Verify}: top 5 passages $\to$ LLM $\to$ label};
   \foreach \x/\y in {q/s, s/c, c/p, p/r, r/v} \draw[arr] (\x) -- (\y);
 \end{tikzpicture}
@@ -69,18 +69,34 @@
 \begin{block}{Data and setup}
 \begin{itemize}
 \item \textbf{100 PUBHEALTH claims}~\cite{Kotonya:2020:PUBHEALTH}, 25 per label (true, false, mixture, unproven): chance is 25\,\%.
-\item \textbf{Controlled pools}: the article padded with other articles' paragraphs; one gold paragraph + web + negatives.
-\item \textbf{Controls}: no evidence, random passages.
+\item \textbf{Baselines}: \emph{no evidence} for the verifier; \emph{random passages} for the rankers.
 \item \textbf{Verifiers}: Gemma~3 4B and 12B~\cite{Gemma:2025:Gemma3}, temperature 0.
 \end{itemize}
 \end{block}
 
-\begin{block}{References}
-\scriptsize
-\nocite{Robertson:2009:BM25,Reimers:2019:SBERT}
-\bibliographystyle{apalike}
-\bibliography{refs}
+\begin{block}{Evidence pools (passages per claim)}
+\footnotesize
+\begin{tabular}{@{}l@{\hspace{0.4em}}l@{\hspace{0.4em}}r@{}}
+\toprule
+PUBHEALTH & the claim's fact-check article & 7 \\
+WEB & 10 web pages & 102 \\
+PUBHEALTH + WEB & both & 109 \\
+\midrule
+PUBHEALTH + DISTR. & PUBHEALTH + other articles & 102 \\
+GOLD + WEB & 1 gold passage + WEB & 109 \\
+\bottomrule
+\end{tabular}
+
+\raggedright\footnotesize
+Articles and pages cut the same way (150-word windows, 30-word overlap). The controlled pools are padded with other articles' passages to the size of WEB and PUBHEALTH + WEB. \\\textbf{Gold}: the article passage closest to the journalist's explanation.
 \end{block}
+
+\begin{block}{How to read $p$}
+\footnotesize
+Two settings are compared on the same 100 claims (exact McNemar test): only claims where one is right and the other wrong count. $p$ = chance of a gap at least this large if both were equally good. $p < 0.05$: significant. Small $p$ means unlikely by chance, not a large gap.
+\end{block}
+
+
 
 \end{column}
 
@@ -94,13 +110,13 @@
 \raggedright
 \begin{columns}[T,totalwidth=\linewidth]
 \begin{column}{.32\linewidth}
-\textbf{Article + web}: 60\,\% vs 39\,\% with no evidence ($p = 0.002$). Web only: 45\,\%, no better than none.
+\textbf{PUBHEALTH + WEB}: 60\,\% vs 39\,\% with no evidence ($p = 0.002$). \textbf{WEB}: 45\,\%, no better than none.
 \end{column}
 \begin{column}{.32\linewidth}
-\textbf{With distractors}, random passages fall to 28--38\,\%; every ranker reaches 47--66\,\% ($p \le 0.004$).
+\textbf{PUBHEALTH + DISTRACTORS}: random passages fall to 28--38\,\%; every ranker reaches 47--66\,\% ($p \le 0.004$).
 \end{column}
 \begin{column}{.32\linewidth}
-\textbf{Same passages, bigger verifier}: the 12B beats the 4B by 14--17 points on the hard pool.
+\textbf{Same passages, bigger verifier}: the 12B beats the 4B by 14--17 points on PUBHEALTH + DISTRACTORS.
 \end{column}
 \end{columns}
 \end{block}
@@ -113,27 +129,26 @@
 \small
 \begin{tabular}{lcc}
 \toprule
-\textbf{4B / 12B} & \textbf{+ distractors} & \textbf{Gold + neg.} \\
+\textbf{4B / 12B} & \textbf{\shortstack{PUBHEALTH\\+ DISTR.}} & \textbf{\shortstack{GOLD\\+ WEB}} \\
 \midrule
-No evidence & 34 / 39 & 34 / 39 \\
-Random      & \textbf{28 / 38} & 33 / 43 \\
+No evidence\textsuperscript{b} & 34 / 39 & 34 / 39 \\
+Random\textsuperscript{b}      & \textbf{28 / 38} & 33 / 43 \\
 BM25        & 50 / \textbf{66} & \textbf{52 / 56} \\
 Dense       & 50 / 60 & 43 / 56 \\
 Cross-enc.  & 47 / 64 & 45 / 54 \\
 \bottomrule
 \end{tabular}
 
-\raggedright
+\raggedright\footnotesize
 \vspace{0.4em}
-Accuracy in \%. BM25 finds the gold paragraph most often (73\,\%).
+Accuracy (\%); \textsuperscript{b}baselines. BM25 finds the gold passage most often (73\,\%).
 \end{block}
 
 \begin{block}{Use of generative AI}
 \footnotesize
-Claude (Anthropic), via Claude Code.
 \begin{itemize}
 \item \textbf{Us}: research question, data cleaning, first search code, running experiments and manual error data analysis.
-\item \textbf{AI, reviewed by us}: most pipeline code, statistics, figures.
+\item \textbf{Claude Code, reviewed by us}: most pipeline code, statistics, figures.
 \item \textbf{Analysis}: AI drafted tests and interpretations; we monitored the results to see if they were adequate.
 \item \textbf{Poster, report}: AI drafts, text corrected by us. No AI images.
 \end{itemize}
@@ -146,14 +161,14 @@ Claude (Anthropic), via Claude Code.
 \includegraphics[width=\linewidth]{img/latency}
 
 \raggedright
-Neural rankers take as long as a verifier call; BM25 takes 6\,ms.
+Neural rankers $\approx$ one verifier call; BM25: 6\,ms.
 \end{block}
 
 \begin{block}{Limitations}
 \begin{itemize}
 \item 100 claims: CI $\pm$10 points.
 \item The article is the fact-check itself: an upper bound.
-\item 44\,\% of pages blocked: snippets only.
+\item 46\,\% of web pages blocked.
 \end{itemize}
 \end{block}
 
@@ -162,11 +177,21 @@ Neural rankers take as long as a verifier call; BM25 takes 6\,ms.
 \begin{column}{.31\linewidth}
 \begin{block}{Conclusions}
 \begin{itemize}
-\item \textbf{Source matters most}: one fact-check paragraph beats 100 web passages.
-\item \textbf{Rank, but simply}: BM25 is as accurate as neural rankers and far cheaper.
-\item \textbf{The verifier is the bottleneck}: a 12B model is 14--17 points more accurate than a 4B model on the hard pool.
-\item \textbf{Multihop reasoning doesn't help}: the verifier sees the claim and evidence together.
+\item \textbf{Source matters most}: GOLD + WEB beats WEB by 10--11 points.
+\item \textbf{Rank, but simply}: BM25 matches the neural rankers, 500$\times$ cheaper.
+\item \textbf{The verifier is the bottleneck}: same passages, 12B +14--17 points.
+\item \textbf{Multihop retrieval doesn't help}: a new web search when PUBHEALTH seems insufficient: 58\,\% vs 60\,\%.
 \end{itemize}
+\end{block}
+
+\begin{block}{References}
+\footnotesize
+\begin{thebibliography}{9}
+\bibitem[Kotonya and Toni, 2020]{Kotonya:2020:PUBHEALTH} Kotonya \& Toni (2020). Explainable fact-checking for public health claims. EMNLP.
+\bibitem[Robertson and Zaragoza, 2009]{Robertson:2009:BM25} Robertson \& Zaragoza (2009). The probabilistic relevance framework: BM25 and beyond.
+\bibitem[Reimers and Gurevych, 2019]{Reimers:2019:SBERT} Reimers \& Gurevych (2019). Sentence-BERT. EMNLP.
+\bibitem[Gemma Team, 2025]{Gemma:2025:Gemma3} Gemma Team (2025). Gemma 3 technical report.
+\end{thebibliography}
 \end{block}
 
 
