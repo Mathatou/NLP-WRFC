@@ -1,0 +1,6 @@
+pool (passages per claim),mean,median,min,max
+pubhealth,6.6,6.0,1.0,17.0
+web,102.1,101.5,14.0,235.0
+combined,108.7,108.0,20.0,240.0
+pubhealth_hard,102.1,101.5,14.0,235.0
+combined_gold,108.7,108.0,20.0,240.0

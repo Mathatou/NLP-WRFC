@@ -1,0 +1,5 @@
+passage source (words),count,mean,median,std
+negative (other article),9558,135.9,150.0,29.8
+pubhealth,660,141.3,150.0,24.6
+web page,9743,147.4,150.0,14.5
+web snippet (page not fetched),464,33.0,33.0,6.7

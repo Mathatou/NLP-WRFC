@@ -1,0 +1,5 @@
+label,PUBHEALTH train,health subset,our sample
+true,5078,3644,25
+false,3001,1252,25
+mixture,1434,549,25
+unproven,291,83,25
