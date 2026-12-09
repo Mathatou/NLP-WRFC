@@ -29,7 +29,7 @@
 
 % [short author] is printed under the names in typewriter font (e.g. your FIT logins).
 \author[]{Mathias Aubry, Hadrien Chenal \quad{\normalfont(mentor: Lucia Makaiova)}}
-\title{Does web evidence help an LLM fact-check health claims?}
+\title{Does web evidence help a LLM fact-check health claims?}
 \institute{Faculty of Information Technology, Brno University of Technology \,$\cdot$\, ZPJa project \,$\cdot$\, December 2026}
 
 \begin{document}
@@ -42,7 +42,7 @@
 
 \begin{block}{Question}
 \begin{itemize}
-\item LLMs are used as health advisers, and health claims online range from sound to dangerous.
+\item LLMs are used as health advisers, and health claims online range from \textbf{safe and sound} to \textbf{deadly}.
 \item \textbf{Can an LLM verify a health claim from evidence it retrieves itself from the open web?}
 \item Does the passage-ranking method matter?
 \end{itemize}
@@ -132,10 +132,10 @@ Accuracy in \%. BM25 finds the gold paragraph most often (73\,\%).
 \footnotesize
 Claude (Anthropic), via Claude Code.
 \begin{itemize}
-\item \textbf{Us}: research question, data cleaning, first search code, running experiments\,\chk.
+\item \textbf{Us}: research question, data cleaning, first search code, running experiments and manual error data analysis.
 \item \textbf{AI, reviewed by us}: most pipeline code, statistics, figures.
-\item \textbf{Analysis}: AI drafted tests and interpretations; we checked them\,\chk.
-\item \textbf{Poster, report}: AI drafts, corrected by us. No AI images.
+\item \textbf{Analysis}: AI drafted tests and interpretations; we monitored the results to see if they were adequate.
+\item \textbf{Poster, report}: AI drafts, text corrected by us. No AI images.
 \end{itemize}
 \end{block}
 \end{column}
@@ -149,6 +149,13 @@ Claude (Anthropic), via Claude Code.
 Neural rankers take as long as a verifier call; BM25 takes 6\,ms.
 \end{block}
 
+\begin{block}{Limitations}
+\begin{itemize}
+\item 100 claims: CI $\pm$10 points.
+\item The article is the fact-check itself: an upper bound.
+\item 44\,\% of pages blocked: snippets only.
+\end{itemize}
+\end{block}
 
 \end{column}
 
@@ -162,13 +169,6 @@ Neural rankers take as long as a verifier call; BM25 takes 6\,ms.
 \end{itemize}
 \end{block}
 
-\begin{block}{Limitations}
-\begin{itemize}
-\item 100 claims: CI $\pm$10 points.
-\item The article is the fact-check itself: an upper bound.
-\item 44\,\% of pages blocked: snippets only.
-\end{itemize}
-\end{block}
 
 
 \end{column}
